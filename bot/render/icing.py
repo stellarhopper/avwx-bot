@@ -104,7 +104,7 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
             continue
         color = PIREP_COLORS.get(icing_mod.icing_rank(p.icing), TEXT)
         cx = tx(p.observed)
-        if p.icing_base and p.icing_top and p.icing_top > p.icing_base:
+        if _layer_reported(p):
             c.rect(cx - 2, fy(p.icing_top * 100), 4, fy(p.icing_base * 100) - fy(p.icing_top * 100), fill=color)
         elif p.flight_level:
             c.circle(cx, fy(p.flight_level * 100), 3.5, fill=color, outline=BG)
@@ -140,19 +140,34 @@ def legend(c: Canvas, x: float, y: float, report: IcingReport) -> float:
     if report.freezing is not None:
         items.append((lambda cx, cy: c.line([(cx, cy), (cx + 14, cy)], fill=FREEZING, width=2),
                       "Freezing level (GFS model)"))
-    if any(p.observed and t0 <= p.observed <= t1 for p in report.pireps):
-        items.append((lambda cx, cy: c.circle(cx + 7, cy, 3.5, fill=WARN), "Icing PIREP (white light, amber moderate, red severe)"))
+    shown = [p for p in report.pireps if p.observed and t0 <= p.observed <= t1]
+    if any(_layer_reported(p) for p in shown):
+        items.append((lambda cx, cy: c.rect(cx + 5, cy - 7, 4, 14, fill=TEXT),
+                      "PIREP icing layer: the bar spans the reported base to top"))
+    if any(not _layer_reported(p) and p.flight_level for p in shown):
+        items.append((lambda cx, cy: c.circle(cx + 7, cy, 3.5, fill=TEXT), "PIREP at one altitude"))
+    if shown:
+        def colours(cx, cy):
+            for i, color in enumerate((TEXT, WARN, DANGER)):
+                c.rect(cx + i * 12, cy - 4, 8, 8, fill=color, radius=1)
+
+        items.append((colours, "PIREP intensity: light, moderate, severe", 36))
     if not items:
         return y
     cx, cy = x, y + 6
-    for draw, label in items:
-        width = 20 + c.text_width(label, size=9.5) + 16
+    for item in items:
+        draw, label, swatch = (*item, 14)[:3]
+        width = swatch + 6 + c.text_width(label, size=9.5) + 16
         if cx + width > WIDTH - PAD:
             cx, cy = x, cy + 17
         draw(cx, cy)
-        c.text(cx + 20, cy, label, size=9.5, fill=MUTED, anchor="lm")
+        c.text(cx + swatch + 6, cy, label, size=9.5, fill=MUTED, anchor="lm")
         cx += width
     return cy + 12
+
+
+def _layer_reported(p) -> bool:
+    return bool(p.icing_base and p.icing_top and p.icing_top > p.icing_base)
 
 
 def attention_block(c: Canvas, x: float, y: float, w: float, lines: list[str], *, size: float = 11) -> float:
