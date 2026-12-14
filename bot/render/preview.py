@@ -55,6 +55,9 @@ def render_all(out: Path) -> list[Path]:
     data = sample_brief()
     data.mountain = board
     save("brief.png", brief.render(data))
+    # An evening outlook: forecasts from 06:00 local the next morning.
+    data.title, data.target = "Outlook for Sat 24 Oct", datetime(2026, 10, 24, 6, 0, tzinfo=TZ)
+    save("brief_outlook.png", brief.render(data))
     w = sample_brief().winds
     save("winds.png", winds.winds_card(w.site, w.valid, w.use, w.levels, units=fmt.Units()))
     floods = [nws.Alert.from_feature(f) for f in load("nws_alerts_co.json")["features"]]
@@ -112,7 +115,7 @@ def sample_brief() -> briefing.BriefData:
     alerts = [nws.Alert.from_feature(f) for f in load("nws_alerts_co.json")["features"]]
     afd = nws.Discussion("BOU", datetime(2026, 10, 24, 5, 30, tzinfo=timezone.utc), load("afd_bou.json")["productText"])
     return briefing.BriefData(
-        title="Morning brief — Front Range",
+        title="Brief — Sat 24 Oct",
         generated=NOW,
         tz=TZ,
         units=fmt.Units(),

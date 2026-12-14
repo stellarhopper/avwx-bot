@@ -26,12 +26,20 @@ def test_history_newest_first_and_pruned():
     assert all(v.guild_id == 1 for v in history)
 
 
-def test_brief_log():
+def test_brief_posts_and_day_threads():
     s = store()
-    assert not s.brief_sent(1, "2026-10-24")
-    s.record_brief(1, "2026-10-24", channel_id=5, message_id=6)
-    assert s.brief_sent(1, "2026-10-24")
-    assert not s.brief_sent(2, "2026-10-24")
+    assert not s.brief_sent(1, "2026-10-24", "06:30")
+    s.record_brief(1, "2026-10-24", "06:30", channel_id=5, message_id=6, thread_id=7)
+    assert s.brief_sent(1, "2026-10-24", "06:30")
+    assert not s.brief_sent(1, "2026-10-24", "18:00")
+    assert not s.brief_sent(2, "2026-10-24", "06:30")
+
+    assert s.brief_thread(1, "2026-10-24") is None
+    s.set_brief_thread(1, "2026-10-24", channel_id=5, thread_id=7)
+    assert s.brief_thread(1, "2026-10-24") == (5, 7)
+    assert s.brief_thread(2, "2026-10-24") is None
+    s.forget_guild(1)
+    assert s.brief_thread(1, "2026-10-24") is None and not s.brief_sent(1, "2026-10-24", "06:30")
 
 
 def test_alerts_open_update_close():

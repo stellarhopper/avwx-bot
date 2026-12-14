@@ -55,6 +55,12 @@ class FakeMessage:
             self.content = kwargs["content"]
         return self
 
+    async def create_thread(self, *, name, auto_archive_duration=None) -> "FakeThread":
+        """Message.create_thread: a thread on this message, in its channel."""
+        thread = FakeThread(self.channel, name)
+        self.channel.threads.append(thread)
+        return thread
+
 
 class FakeThread:
     type = discord.ChannelType.public_thread
@@ -179,6 +185,13 @@ class FakeGuild:
 
     def get_role(self, rid):
         return next((r for r in self.roles if r.id == rid), None)
+
+    async def fetch_channel(self, cid):
+        """Guild.fetch_channel: also finds threads, archived or not."""
+        found = self.get_channel_or_thread(cid)
+        if found is None:
+            raise discord.NotFound(types.SimpleNamespace(status=404, reason="Not Found"), "unknown channel")
+        return found
 
 
 def role(name: str) -> types.SimpleNamespace:

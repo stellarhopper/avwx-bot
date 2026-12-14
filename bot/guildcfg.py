@@ -105,9 +105,30 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+# From this local time a brief is for the next day: the evening outlook, posted
+# in the next day's thread.
+NEXT_DAY_FROM = "18:00"
+
+
+def upgrade(doc: dict) -> dict:
+    """An older document in today's shape. The brief once had one `time`; it's
+    now a list of `times`, and the old single time becomes that time plus the
+    evening outlook. site/app.js does the same when it opens an old config.
+    Tolerates any shape, like normalise()."""
+    brief = doc.get("brief") if isinstance(doc, dict) else None
+    # Anything but a string is left for validation to name.
+    if not isinstance(brief, dict) or not isinstance(brief.get("time"), str):
+        return doc
+    doc = copy.deepcopy(doc)
+    brief = doc["brief"]
+    old = brief.pop("time")
+    brief.setdefault("times", sorted({old, NEXT_DAY_FROM}))
+    return doc
+
+
 def effective(stored: dict | None) -> dict:
     """The stored document laid over the defaults: what the bot actually uses."""
-    return _merge(_defaults(), stored or {})
+    return _merge(_defaults(), upgrade(stored or {}))
 
 
 def strip_hints(doc: dict) -> dict:
@@ -151,12 +172,13 @@ def parse_import(raw: bytes) -> dict:
 
 
 def normalise(doc: dict) -> dict:
-    """Uppercase station IDs, so `kbjc` typed by hand is the same as `KBJC`.
+    """Uppercase station IDs, so `kbjc` typed by hand is the same as `KBJC`,
+    and bring an older document up to date (upgrade()).
 
     Runs before validation and so tolerates any shape; whatever it can't make
     sense of is left for the schema to reject.
     """
-    doc = copy.deepcopy(doc)
+    doc = upgrade(copy.deepcopy(doc))
 
     def upper(block: Any, key: str) -> None:
         if not isinstance(block, dict):
@@ -263,7 +285,7 @@ def semantic_problems(
     warnings: list[str] = []
     eff = effective(doc)
 
-    for section, label in (("brief", "Morning brief"), ("alerts", "Alerts")):
+    for section, label in (("brief", "Daily brief"), ("alerts", "Alerts")):
         block = eff[section]
         cid = block.get("channel_id")
         if block.get("enabled") and not cid:
@@ -340,7 +362,7 @@ def semantic_problems(
             problems.append(f"Chat: I need Create Public Threads in #{info.name} to start a conversation there.")
 
     if eff["brief"].get("enabled") and not (eff["brief"].get("airports") or eff.get("home_airports")):
-        problems.append("Morning brief is on but no airports are set (brief.airports or home_airports).")
+        problems.append("Daily brief is on but no airports are set (brief.airports or home_airports).")
     if eff["alerts"].get("enabled") and not (
         eff["alerts"]["area"].get("airports") or eff.get("home_airports")
     ):

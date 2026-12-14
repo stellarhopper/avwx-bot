@@ -124,7 +124,7 @@ async def test_edit_link_carries_config_and_channels(setup):
     assert next(c for c in hints["channels"] if c["name"] == "announcements")["ok"] is False
     assert hints["roles"] == [{"id": str(s.role.id), "name": "Pilots"}]
     # The whole effective config, so the site shows every setting.
-    assert doc["brief"]["time"] == "06:30"
+    assert doc["brief"]["times"] == ["06:30", "18:00"]
 
 
 async def test_edit_falls_back_to_a_file_for_huge_servers(setup):

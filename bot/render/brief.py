@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .. import hazards as hz
 from ..briefing import AirportBrief, BriefData, notable_pireps
@@ -51,7 +51,7 @@ def _taf_strip(c: Canvas, x: float, y: float, w: float, taf: Taf | None, now: da
         c.line([(tx, y + 15), (tx, y + 18)], fill=BORDER)
         c.text(tx, y + 19, tick.astimezone(tz).strftime("%-I%p").lower(), style="semibold", size=9,
                fill=TEXT, anchor=anchor)
-        c.text(tx, y + 31, tick.strftime("%HZ"), size=8, fill=FAINT, anchor=anchor)
+        c.text(tx, y + 31, tick.astimezone(timezone.utc).strftime("%HZ"), size=8, fill=FAINT, anchor=anchor)
     for i in range(TAF_HOURS):
         when = start + timedelta(hours=i, minutes=30)
         base = taf.prevailing_at(when)
@@ -91,8 +91,17 @@ def airport_tile(c: Canvas, x: float, y: float, w: float, h: float, a: AirportBr
             c.text(x + w - 10, y + 38, "STALE", style="bold", size=9.5, fill=WARN, anchor="ra")
     else:
         c.text(x + 16, y + 40, "No current METAR", size=11.5, fill=MUTED)
-    c.text(x + 16, y + h - 37, f"TAF next {TAF_HOURS} h", size=8.5, fill=FAINT, anchor="lm")
-    _taf_strip(c, x + 92, y + h - 44, w - 92 - 12, a.taf, data.generated, data.tz)
+    c.text(x + 16, y + h - 37, _strip_label(data), size=8.5, fill=FAINT, anchor="lm")
+    _taf_strip(c, x + 92, y + h - 44, w - 92 - 12, a.taf, data.target or data.generated, data.tz)
+
+
+def _strip_label(data: BriefData) -> str:
+    """What the TAF strips cover: the next hours, or in an outlook, from the
+    start of the day it's for (the title names the day). Short: it shares the
+    tile's width with the strip."""
+    if data.target is None:
+        return f"TAF next {TAF_HOURS} h"
+    return f"TAF from {data.target.astimezone(data.tz):%-I%p}".replace("AM", "am").replace("PM", "pm")
 
 
 def _until(when: datetime | None, tz) -> str:

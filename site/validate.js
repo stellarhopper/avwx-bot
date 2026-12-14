@@ -56,6 +56,9 @@ export function validate(root, value, node = root, path = "") {
     if (node.maximum !== undefined && value > node.maximum) errors.push(`${at}: must be at most ${node.maximum}`);
   }
   if (Array.isArray(value)) {
+    if (node.minItems !== undefined && value.length < node.minItems) {
+      errors.push(`${at}: at least ${node.minItems} item${node.minItems === 1 ? "" : "s"}`);
+    }
     if (node.maxItems !== undefined && value.length > node.maxItems) {
       errors.push(`${at}: at most ${node.maxItems} items`);
     }

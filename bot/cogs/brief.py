@@ -1,10 +1,17 @@
-"""/brief, /winds, /pirep, and the scheduled morning brief."""
+"""/brief, /winds, /pirep, and the scheduled daily briefs.
+
+A server lists the local times it wants a brief at. Each day's briefs share a
+thread, which the day's first brief opens. A brief from 18:00 on is for the
+next day: an outlook, posted in (normally opening) the next day's thread, so
+the evening outlook and the morning briefs for a day read as one thread.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
 
 import discord
 from discord import app_commands
@@ -27,26 +34,51 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 # than posted mid-afternoon as if it were news.
 LATE_LIMIT = timedelta(minutes=60)
 MAX_ATTEMPTS = 3
+# An outlook's forecasts (TAF strips, winds aloft) start at this local hour of
+# the day it's for.
+OUTLOOK_FROM = time(6, 0)
 
 
-def due_day(now: datetime, cfg: dict) -> str | None:
-    """The local date (YYYY-MM-DD) whose brief is due at `now`, or None.
+@dataclass(frozen=True, slots=True)
+class Slot:
+    """One brief: the local day it's for (its thread) and its configured time."""
 
-    Due means: brief on, today is a configured day, the configured time has
-    passed, and by no more than LATE_LIMIT.
-    """
+    day: date
+    time: str  # "HH:MM"
+    outlook: bool  # posted the evening before `day`
+
+
+def day_for(local_date: date, hhmm: str) -> date:
+    """The day a brief at this local date and time is for."""
+    return local_date + timedelta(days=1) if hhmm >= guildcfg.NEXT_DAY_FROM else local_date
+
+
+def due_slots(now: datetime, cfg: dict) -> list[Slot]:
+    """The briefs due at `now`: brief on, a configured time has passed by no
+    more than LATE_LIMIT, and the day it's for is a configured day."""
     brief = cfg["brief"]
     if not brief.get("enabled") or not brief.get("channel_id"):
-        return None
+        return []
     tz = fmt.zone(cfg.get("timezone"))
     local = now.astimezone(tz)
-    if WEEKDAYS[local.weekday()] not in brief.get("days", WEEKDAYS):
-        return None
-    hh, mm = (int(x) for x in brief.get("time", "06:30").split(":"))
-    scheduled = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if not (scheduled <= local < scheduled + LATE_LIMIT):
-        return None
-    return local.strftime("%Y-%m-%d")
+    days = brief.get("days", WEEKDAYS)
+    out = []
+    for hhmm in sorted(brief.get("times") or []):
+        hh, mm = (int(x) for x in hhmm.split(":"))
+        # Today's, or yesterday's when the late window crosses midnight.
+        for back in (0, 1):
+            on = local.date() - timedelta(days=back)
+            scheduled = datetime.combine(on, time(hh, mm), tz)
+            if scheduled <= local < scheduled + LATE_LIMIT:
+                day = day_for(on, hhmm)
+                if WEEKDAYS[day.weekday()] in days:
+                    out.append(Slot(day, hhmm, outlook=day > on))
+                break
+    return out
+
+
+def thread_title(day: date) -> str:
+    return f"Brief — {day:%a %-d %b}"
 
 
 def brief_airports(cfg: dict) -> list[str]:
@@ -66,7 +98,8 @@ class Briefs(commands.Cog):
 
     # ------------------------------------------------------------- building
 
-    async def build(self, cfg: dict, airports: list[str], *, title: str, include: dict | None = None):
+    async def build(self, cfg: dict, airports: list[str], *, title: str, include: dict | None = None,
+                    target: datetime | None = None):
         include = include if include is not None else cfg["brief"]["include"]
         board = None
         region = regions.get(cfg["mountain"].get("region"))
@@ -80,52 +113,99 @@ class Briefs(commands.Cog):
             config=cfg,
             include=include,
             mountain=board,
+            target=target,
         )
         radius = cfg["alerts"]["area"].get("radius_nm", briefing.HAZARD_RADIUS_NM)
         image = await asyncio.to_thread(brief_render.render, data, radius=radius)
         return data, image
 
-    async def post_brief(self, guild: discord.Guild, cfg: dict, *, day: str | None) -> posting.Posted:
-        """Post the brief. `day` is recorded so the scheduler won't repeat it; a
-        manual post passes None so it doesn't use up the day's scheduled brief."""
+    async def post_brief(self, guild: discord.Guild, cfg: dict, slot: Slot | None = None) -> posting.Posted:
+        """Post a brief in its day's thread, opening the thread if this is the
+        day's first. A scheduled brief passes its slot, which is recorded so
+        it isn't repeated; a manual post (no slot) is for whichever day a
+        brief at this time would be, and uses nothing up."""
         airports = brief_airports(cfg)
         if not airports:
             raise posting.PostError("no airports configured for the brief")
         tz = fmt.zone(cfg.get("timezone"))
         local = clock.now().astimezone(tz)
-        title = f"Morning brief — {local.strftime('%a %-d %b')}"
-        data, image = await self.build(cfg, airports, title=title)
+        scheduled = slot is not None
+        if slot is None:
+            hhmm = local.strftime("%H:%M")
+            day = day_for(local.date(), hhmm)
+            slot = Slot(day, hhmm, outlook=day > local.date())
+        if slot.outlook:
+            title = f"Outlook for {slot.day:%a %-d %b}"
+            target = datetime.combine(slot.day, OUTLOOK_FROM, tz)
+        else:
+            title = f"Brief — {slot.day:%a %-d %b}"
+            target = None
+        data, image = await self.build(cfg, airports, title=title, target=target)
         # No raw METAR or TAF text: the image and its alt text carry the
         # reports, and /metar or /taf in the thread gives the raw text to
         # anyone who wants it.
-        content = f"**{title}**\n{brief_render.summary_line(data)}"
-        channel = posting.resolve_channel(guild, int(cfg["brief"]["channel_id"]))
+        content = f"**{title}**\n{brief_render.summary_line(data)}"[:2000]
+        file = png_file(image, "brief.png", brief_render.alt_text(data))
+        channel_id = int(cfg["brief"]["channel_id"])
+        day = slot.day.isoformat()
+
+        thread = await self.day_thread(guild, channel_id, day)
+        posted = None
+        if thread is not None:
+            try:
+                message_id = await posting.send_in_thread(thread, content, file=file)
+                posted = posting.Posted(channel_id, message_id, thread.id)
+            except posting.PostError as exc:
+                # Locked, or no longer ours to post in: start a new one.
+                log.warning("guild %s: couldn't post in the %s brief thread (%s); opening another", guild.id, day, exc)
+                file = png_file(image, "brief.png", brief_render.alt_text(data))
+        if posted is None:
+            posted = await self.open_day(guild, cfg, channel_id, slot.day, content, file, airports)
+        if scheduled:
+            self.bot.store.record_brief(guild.id, day, slot.time, channel_id=posted.channel_id,
+                                        message_id=posted.message_id, thread_id=posted.thread_id)
+        return posted
+
+    async def day_thread(self, guild: discord.Guild, channel_id: int, day: str):
+        """The day's thread, if it was opened in this channel and still exists."""
+        known = self.bot.store.brief_thread(guild.id, day)
+        if known is None or known[0] != channel_id:
+            return None
+        return await posting.get_thread(guild, known[1])
+
+    async def open_day(self, guild: discord.Guild, cfg: dict, channel_id: int, day: date, content: str,
+                       file, airports: list[str]) -> posting.Posted:
+        """Post the day's first brief and open its thread: the forum post
+        itself, or a thread on the message in a text channel."""
         tag = cfg["brief"].get("forum_tag_id")
         posted = await posting.post(
             self.bot.store,
             guild,
-            channel.id,
-            title=title,
-            content=content[:2000],
-            file=png_file(image, "brief.png", brief_render.alt_text(data)),
+            channel_id,
+            title=thread_title(day),
+            content=content,
+            file=file,
             tag_id=int(tag) if tag else None,
             kind="brief",
             airports=airports,
         )
-        if posted.thread_id:
-            await self.thread_details(guild, posted.thread_id, data)
-        if day is not None:
-            self.bot.store.record_brief(guild.id, day, channel_id=posted.channel_id, message_id=posted.message_id)
-        return posted
+        thread_id = posted.thread_id or await posting.open_thread(
+            self.bot.store, guild, posted, name=thread_title(day), kind="brief", airports=airports
+        )
+        if thread_id is None:
+            return posted
+        self.bot.store.set_brief_thread(guild.id, day.isoformat(), channel_id=channel_id, thread_id=thread_id)
+        await self.thread_details(guild, thread_id)
+        return posting.Posted(posted.channel_id, posted.message_id, thread_id)
 
-    async def thread_details(self, guild: discord.Guild, thread_id: int, data: briefing.BriefData) -> None:
-        """A hint in the forum post. The forecast discussion isn't repeated as
-        text: the image has it, and /discussion gives all of it."""
+    async def thread_details(self, guild: discord.Guild, thread_id: int) -> None:
+        """A hint in a new day's thread. The forecast discussion isn't repeated
+        as text: the image has it, and /discussion gives all of it."""
         await posting.reply_in_thread(
             guild,
             thread_id,
-            "-# Run `/metar`, `/taf`, `/pirep` or `/winds` here with no airport to get this brief's airports, "
-            "or `/discussion` for the full forecast discussion.",
+            "-# The day's briefs all post here. Run `/metar`, `/taf`, `/pirep` or `/winds` here with no airport "
+            "to get the briefs' airports, or `/discussion` for the full forecast discussion.",
         )
 
     # ------------------------------------------------------------ scheduler
@@ -135,23 +215,25 @@ class Briefs(commands.Cog):
         now = clock.now()
         for guild in list(self.bot.guilds):
             cfg = guildcfg.effective(self.bot.store.get_config(guild.id))
-            day = due_day(now, cfg)
-            if day is None or self.bot.store.brief_sent(guild.id, day):
-                continue
-            key = (guild.id, day)
-            if self.attempts.get(key, 0) >= MAX_ATTEMPTS:
-                continue
-            self.attempts[key] = self.attempts.get(key, 0) + 1
-            try:
-                await self.post_brief(guild, cfg, day=day)
-                log.info("guild %s: posted the %s brief", guild.id, day)
-            except (posting.PostError, SourceError) as exc:
-                log.warning("guild %s: brief for %s failed (attempt %d): %s", guild.id, day, self.attempts[key], exc)
-            except Exception:  # noqa: BLE001 - one guild's failure mustn't stop the loop
-                log.exception("guild %s: brief for %s failed", guild.id, day)
-        # Forget attempts from previous days.
-        today = now.strftime("%Y-%m-%d")
-        for key in [k for k in self.attempts if k[1] < today]:
+            for slot in due_slots(now, cfg):
+                day = slot.day.isoformat()
+                if self.bot.store.brief_sent(guild.id, day, slot.time):
+                    continue
+                key = (guild.id, day, slot.time)
+                if self.attempts.get(key, 0) >= MAX_ATTEMPTS:
+                    continue
+                self.attempts[key] = self.attempts.get(key, 0) + 1
+                try:
+                    await self.post_brief(guild, cfg, slot)
+                    log.info("guild %s: posted the %s brief for %s", guild.id, slot.time, day)
+                except (posting.PostError, SourceError) as exc:
+                    log.warning("guild %s: %s brief for %s failed (attempt %d): %s",
+                                guild.id, slot.time, day, self.attempts[key], exc)
+                except Exception:  # noqa: BLE001 - one guild's failure mustn't stop the loop
+                    log.exception("guild %s: %s brief for %s failed", guild.id, slot.time, day)
+        # Forget attempts at briefs for days already over.
+        yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        for key in [k for k in self.attempts if k[1] < yesterday]:
             del self.attempts[key]
         self.bot.http_client.purge()
 
@@ -178,7 +260,7 @@ class Briefs(commands.Cog):
             return
         await interaction.response.defer(thinking=True)
         data, image = await self.build(ctx.config, ids, title="Weather brief")
-        # The same as the morning brief: the image and the summary line. No
+        # The same as the scheduled briefs: the image and the summary line. No
         # raw reports or discussion text; /metar, /taf and /discussion give those.
         await interaction.followup.send(
             brief_render.summary_line(data)[:2000], file=png_file(image, "brief.png", brief_render.alt_text(data))

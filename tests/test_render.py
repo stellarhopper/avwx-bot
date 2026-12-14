@@ -58,7 +58,7 @@ def test_every_card_renders(tmp_path):
     from bot.render import preview
 
     paths = preview.render_all(tmp_path)
-    assert {p.name for p in paths} == {"metar.png", "taf.png", "mountain.png", "brief.png", "winds.png", "alert.png"}
+    assert {p.name for p in paths} == {"metar.png", "taf.png", "mountain.png", "brief.png", "brief_outlook.png", "winds.png", "alert.png"}
     for path in paths:
         img = Image.open(path)
         assert img.width >= 1000 and img.height >= 200

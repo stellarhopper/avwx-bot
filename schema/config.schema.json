@@ -69,7 +69,7 @@
     "brief": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The automatic morning brief.",
+      "description": "The automatic briefs. Each day gets its own thread, opened by its first brief: normally the evening before, as an outlook.",
       "properties": {
         "enabled": {"type": "boolean", "default": false},
         "channel_id": {"$ref": "#/$defs/snowflake"},
@@ -77,12 +77,21 @@
           "$ref": "#/$defs/snowflake",
           "description": "Only used when channel_id is a forum: the tag put on each brief post."
         },
-        "time": {"$ref": "#/$defs/hhmm", "default": "06:30"},
+        "times": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/hhmm"},
+          "minItems": 1,
+          "maxItems": 24,
+          "uniqueItems": true,
+          "default": ["06:30", "18:00"],
+          "description": "Local times to post a brief. From 18:00 a brief goes in the next day's thread, as an outlook for that day; earlier ones go in the day's own thread. Older configs had a single `time`, read as that time plus 18:00."
+        },
         "days": {
           "type": "array",
           "items": {"$ref": "#/$defs/weekday"},
           "uniqueItems": true,
-          "default": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+          "default": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+          "description": "The days briefs are for. An outlook posted the evening before counts as the next day's."
         },
         "airports": {
           "$ref": "#/$defs/stations",

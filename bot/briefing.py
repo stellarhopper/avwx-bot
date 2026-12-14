@@ -10,19 +10,25 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from . import clock, hazards
+from .sources import windsaloft
 from .sources.awc import Awc, Hazard, Metar, Pirep, Station, Taf
 from .sources.http import SourceError
 from .sources.nws import Alert, Nws
-from .sources.windsaloft import Wind
+from .sources.windsaloft import Forecast, Wind
 from .wx import fmt
 
 PIREP_RADIUS_NM = 100
 PIREP_AGE_HOURS = 3
 HAZARD_RADIUS_NM = 30
 HAZARD_HOURS = 6
+# An outlook shows the winds-aloft forecast for this long after the start of
+# the day it's for (06:00), i.e. mid-morning; one whose "for use" period
+# misses that by up to OUTLOOK_WINDS_STRETCH still beats none.
+OUTLOOK_WINDS_AFTER = timedelta(hours=3)
+OUTLOOK_WINDS_STRETCH = timedelta(hours=3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +69,9 @@ class BriefData:
     afd: Afd | None = None
     mountain: object | None = None  # bot.mountain.MountainBoard, when included
     problems: list[str] = field(default_factory=list)
+    # Set for an outlook: when the period it's for begins (the next morning).
+    # Forecasts in it start here rather than at `generated`.
+    target: datetime | None = None
 
     @property
     def points(self) -> list[tuple[float, float]]:
@@ -77,13 +86,33 @@ async def _guard(problems: list[str], what: str, coro):
         return None
 
 
-async def winds_for(awc: Awc, point: tuple[float, float] | None, site: str | None) -> WindsAloft | None:
-    forecast = await awc.winds_aloft()
+async def winds_for(
+    awc: Awc, point: tuple[float, float] | None, site: str | None, at: datetime | None = None,
+) -> WindsAloft | None:
+    """The winds aloft at the chosen site (or the one nearest `point`): the
+    current forecast, or with `at`, the one whose "for use" period covers it."""
+    forecast = await (awc.winds_aloft() if at is None else _forecast_for(awc, at))
     chosen = site or (hazards.nearest_fb_site(point, forecast.sites) if point else None)
     if not chosen or not forecast.site(chosen):
         return None
     use = f"{forecast.use_from}–{forecast.use_to}Z" if forecast.use_from else None
     return WindsAloft(chosen, forecast.valid, use, forecast.site(chosen), forecast.model)
+
+
+async def _forecast_for(awc: Awc, at: datetime) -> Forecast:
+    keys = ("06", "12", "24")
+    fetched = await asyncio.gather(*(awc.winds_aloft(k) for k in keys), return_exceptions=True)
+    failures = [f for f in fetched if isinstance(f, BaseException)]
+    for f in failures:
+        if not isinstance(f, SourceError):
+            raise f
+    forecasts = {k: f for k, f in zip(keys, fetched) if not isinstance(f, BaseException)}
+    if not forecasts:
+        raise failures[0]
+    chosen = windsaloft.pick(forecasts, at, OUTLOOK_WINDS_STRETCH)
+    if chosen is None:
+        raise SourceError("No winds-aloft forecast reaches that far ahead yet.")
+    return chosen[1]
 
 
 async def us_alerts(nws: Nws, states: set[str], points, radius_nm: float) -> list[Alert]:
@@ -132,7 +161,10 @@ async def gather(
     include: dict,
     now: datetime | None = None,
     mountain=None,
+    target: datetime | None = None,
 ) -> BriefData:
+    """Everything for a brief. `target` makes it an outlook: TAFs and winds
+    aloft are shown for the period starting then, not from now."""
     now = now or clock.now()
     problems: list[str] = []
     brief_cfg = config.get("brief", {})
@@ -151,6 +183,7 @@ async def gather(
         airports=[AirportBrief(a, (metars or {}).get(a), (tafs or {}).get(a)) for a in airports],
         stations=stations,
         problems=problems,
+        target=target,
     )
     points = data.points
     first = stations.get(airports[0]).position if airports and airports[0] in stations else None
@@ -162,7 +195,9 @@ async def gather(
     if include.get("pireps", True) and airports:
         tasks["pireps"] = awc.pireps(airports[0], PIREP_RADIUS_NM, PIREP_AGE_HOURS)
     if include.get("winds_aloft", True):
-        tasks["winds"] = winds_for(awc, first, brief_cfg.get("winds_aloft_station"))
+        # An outlook's winds are for mid-morning of the day it's for.
+        at = target + OUTLOOK_WINDS_AFTER if target else None
+        tasks["winds"] = winds_for(awc, first, brief_cfg.get("winds_aloft_station"), at)
     if include.get("nws_alerts", True) and us_states and points:
         tasks["alerts"] = us_alerts(nws, us_states, points, radius)
     if include.get("afd_aviation", True) and first and us_states:

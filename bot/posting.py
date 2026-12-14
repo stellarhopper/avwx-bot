@@ -2,7 +2,9 @@
 
 An admin can point the brief or the alerts at either. In a text channel, each
 one is an ordinary message. In a forum, each one becomes its own post (a
-thread), with an optional tag. People can then run commands inside that thread
+thread), with an optional tag. Briefs group by day: the day's first brief
+opens a thread (a forum post, or a thread on the message in a text channel)
+and the rest of that day's briefs go in it. People can then run commands inside that thread
 to dig deeper, and a bare `/metar` there picks up the post's airports from
 `post_context`.
 """
@@ -85,6 +87,55 @@ async def post(
         raise PostError(f"missing permission to post in #{channel.name}") from exc
     except discord.HTTPException as exc:
         raise PostError(f"Discord refused the post in #{channel.name}: {exc}") from exc
+
+
+async def get_thread(guild: discord.Guild, thread_id: int):
+    """A thread by ID, or None if it's gone. Archived threads aren't in the
+    cache, so this asks Discord when the cache doesn't have it."""
+    thread = guild.get_thread(thread_id)
+    if thread is not None:
+        return thread
+    try:
+        return await guild.fetch_channel(thread_id)
+    except (discord.NotFound, discord.Forbidden, AttributeError):
+        return None
+    except discord.HTTPException as exc:
+        log.warning("couldn't fetch thread %s: %s", thread_id, exc)
+        return None
+
+
+async def send_in_thread(thread, content: str, *, file: discord.File | None = None) -> int:
+    """Post in an existing thread, reopening it if Discord archived it.
+    Returns the message ID. Raises PostError."""
+    try:
+        if getattr(thread, "archived", False):
+            await thread.edit(archived=False)
+        kwargs = {"file": file} if file is not None else {}
+        message = await thread.send(content, **kwargs)
+        return message.id
+    except discord.Forbidden as exc:
+        raise PostError(f"missing permission to post in the thread {thread.name}") from exc
+    except discord.HTTPException as exc:
+        raise PostError(f"Discord refused the post in the thread {thread.name}: {exc}") from exc
+
+
+async def open_thread(store: Store, guild: discord.Guild, posted: Posted, *, name: str, kind: str,
+                      airports: list[str]) -> int | None:
+    """Open a thread on a message post() sent to a text channel, so later posts
+    can go in it. None if that isn't possible (no Create Public Threads
+    permission, say): the caller carries on without one."""
+    channel = guild.get_channel(posted.channel_id)
+    if channel is None:
+        return None
+    try:
+        thread = await channel.get_partial_message(posted.message_id).create_thread(
+            name=name[:TITLE_LIMIT], auto_archive_duration=1440
+        )
+    except (discord.HTTPException, AttributeError) as exc:
+        log.warning("couldn't open a thread in #%s: %s", getattr(channel, "name", posted.channel_id), exc)
+        return None
+    store.set_post_context(thread.id, guild.id, kind, airports)
+    return thread.id
 
 
 async def find_message(guild: discord.Guild, posted_channel_id: int, message_id: int, thread_id: int | None):

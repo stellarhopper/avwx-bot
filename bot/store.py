@@ -49,14 +49,30 @@ CREATE TABLE IF NOT EXISTS guild_config_history (
 CREATE INDEX IF NOT EXISTS idx_config_history_guild
     ON guild_config_history (guild_id, id DESC);
 
--- One row per guild per local calendar day a brief went out. The scheduler
--- checks this before posting, so a restart at 06:30 can't post twice.
-CREATE TABLE IF NOT EXISTS brief_log (
+-- One row per scheduled brief that went out: the local day it was for and
+-- its configured time. The scheduler checks this before posting, so a restart
+-- at 06:30 can't post twice. (It replaced brief_log, one row per day, when
+-- briefs went from one a day to several.)
+DROP TABLE IF EXISTS brief_log;
+CREATE TABLE IF NOT EXISTS brief_posts (
     guild_id   INTEGER NOT NULL,
     day        TEXT    NOT NULL,
+    slot       TEXT    NOT NULL,
     channel_id INTEGER,
     message_id INTEGER,
+    thread_id  INTEGER,
     posted_at  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, day, slot)
+);
+
+-- Each day's brief thread: a forum post, or a thread on the first brief in a
+-- text channel. Every brief for that day goes in it.
+CREATE TABLE IF NOT EXISTS brief_threads (
+    guild_id   INTEGER NOT NULL,
+    day        TEXT    NOT NULL,
+    channel_id INTEGER NOT NULL,
+    thread_id  INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
     PRIMARY KEY (guild_id, day)
 );
 
@@ -331,7 +347,8 @@ class Store:
             for table in (
                 "guild_config",
                 "guild_config_history",
-                "brief_log",
+                "brief_posts",
+                "brief_threads",
                 "sent_alerts",
                 "post_context",
                 "chat_threads",
@@ -342,23 +359,40 @@ class Store:
 
     # ------------------------------------------------------------------ briefs
 
-    def brief_sent(self, guild_id: int, day: str) -> bool:
+    def brief_sent(self, guild_id: int, day: str, slot: str) -> bool:
         return (
             self._conn.execute(
-                "SELECT 1 FROM brief_log WHERE guild_id = ? AND day = ?",
-                (guild_id, day),
+                "SELECT 1 FROM brief_posts WHERE guild_id = ? AND day = ? AND slot = ?",
+                (guild_id, day, slot),
             ).fetchone()
             is not None
         )
 
     def record_brief(
-        self, guild_id: int, day: str, *, channel_id: int | None, message_id: int | None
+        self, guild_id: int, day: str, slot: str, *,
+        channel_id: int | None, message_id: int | None, thread_id: int | None,
     ) -> None:
         with self._conn:
             self._conn.execute(
-                "INSERT OR REPLACE INTO brief_log "
-                "(guild_id, day, channel_id, message_id, posted_at) VALUES (?, ?, ?, ?, ?)",
-                (guild_id, day, channel_id, message_id, now()),
+                "INSERT OR REPLACE INTO brief_posts "
+                "(guild_id, day, slot, channel_id, message_id, thread_id, posted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (guild_id, day, slot, channel_id, message_id, thread_id, now()),
+            )
+
+    def brief_thread(self, guild_id: int, day: str) -> tuple[int, int] | None:
+        """(channel_id, thread_id) of the day's brief thread, if one was opened."""
+        row = self._conn.execute(
+            "SELECT channel_id, thread_id FROM brief_threads WHERE guild_id = ? AND day = ?",
+            (guild_id, day),
+        ).fetchone()
+        return (row["channel_id"], row["thread_id"]) if row else None
+
+    def set_brief_thread(self, guild_id: int, day: str, *, channel_id: int, thread_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO brief_threads (guild_id, day, channel_id, thread_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (guild_id, day, channel_id, thread_id, now()),
             )
 
     # ------------------------------------------------------------------ alerts

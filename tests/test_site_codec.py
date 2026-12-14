@@ -50,7 +50,12 @@ def test_javascript_link_decodes_in_python():
     "doc",
     [
         guildcfg.defaults(),
-        {"schema_version": 1, "brief": {"time": "6:30"}},
+        {"schema_version": 1, "brief": {"times": ["6:30"]}},
+        {"schema_version": 1, "brief": {"times": []}},
+        {"schema_version": 1, "brief": {"times": ["06:30", "18:00"]}},
+        {"schema_version": 1, "brief": {"times": ["06:30", "06:30"]}},
+        {"schema_version": 1, "brief": {"times": [f"{h:02d}:00" for h in range(24)] + ["00:30"]}},
+        {"schema_version": 1, "brief": {"time": "06:30"}},
         {"schema_version": 1, "home_airports": ["KBJC", "KBJC"]},
         {"schema_version": 1, "alerts": {"area": {"radius_nm": 2}}},
         {"schema_version": 1, "nope": True},

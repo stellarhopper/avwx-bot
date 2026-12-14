@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from bot import flightwx, route
+from bot.sources import windsaloft
 from bot.sources.windsaloft import Forecast
 from conftest import FIXTURE_TIME
 from fakeapi import clients
@@ -16,7 +17,7 @@ async def plan(items, **kw):
 
 def test_fb_use_window_crosses_midnight():
     fc = Forecast(valid="250000Z", use_from="1800", use_to="0600")
-    start, end = flightwx.use_window(fc, FIXTURE_TIME)
+    start, end = windsaloft.use_window(fc, FIXTURE_TIME)
     assert start == datetime(2026, 10, 24, 18, tzinfo=timezone.utc)
     assert end == datetime(2026, 10, 25, 6, tzinfo=timezone.utc)
 

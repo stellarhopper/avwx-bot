@@ -27,7 +27,7 @@ from .route import Point
 from .sources.awc import AirportInfo, Awc, Hazard, Metar, Pirep, Taf, TafPeriod
 from .sources.http import SourceError
 from .sources.nws import Alert, HourlyPeriod, Nws
-from .sources.windsaloft import Forecast, Wind, interpolate
+from .sources.windsaloft import Forecast, Wind, interpolate, pick
 from .wx import geo, navlog, runways
 from .wx.density_alt import density_altitude
 
@@ -120,56 +120,8 @@ async def _guard(problems: list[str], what: str, coro, default=None):
         return default
 
 
-def use_window(forecast: Forecast, near: datetime) -> tuple[datetime, datetime] | None:
-    """The FB's "for use" period as datetimes. The product gives only
-    DDHHMM and HHMM, so the month comes from `near`."""
-    if not (forecast.valid and forecast.use_from and forecast.use_to):
-        return None
-    try:
-        day, hh, mm = int(forecast.valid[:2]), int(forecast.valid[2:4]), int(forecast.valid[4:6])
-        valid = None
-        for months_back in (0, 1, -1):
-            month = near.month - months_back
-            year = near.year + (month - 1) // 12
-            month = (month - 1) % 12 + 1
-            try:
-                candidate = datetime(year, month, day, hh, mm, tzinfo=timezone.utc)
-            except ValueError:
-                continue
-            if abs(candidate - near) < timedelta(days=15):
-                valid = candidate
-                break
-        if valid is None:
-            return None
-        start = valid.replace(hour=int(forecast.use_from[:2]) % 24, minute=int(forecast.use_from[2:]))
-        if start > valid:
-            start -= timedelta(days=1)
-        end_h = int(forecast.use_to[:2])
-        end = valid.replace(hour=end_h % 24, minute=int(forecast.use_to[2:]))
-        if end_h == 24 or end < valid:
-            end += timedelta(days=1)
-        return start, end
-    except (ValueError, IndexError):
-        return None
-
-
 def _pick_forecast(forecasts: dict[str, Forecast], when: datetime) -> tuple[str, Forecast, bool] | None:
-    """The forecast whose use window covers `when`; failing that the nearest,
-    if it's within FB_STRETCH of its window; else None."""
-    best = None
-    for key, fc in forecasts.items():
-        window = use_window(fc, when)
-        if window is None:
-            continue
-        start, end = window
-        if start <= when <= end:
-            return key, fc, True
-        gap = min(abs(when - start), abs(when - end))
-        if best is None or gap < best[0]:
-            best = (gap, key, fc)
-    if best is None or best[0] > FB_STRETCH:
-        return None
-    return best[1], best[2], False
+    return pick(forecasts, when, FB_STRETCH)
 
 
 def _samples(points: list[Point]) -> list[tuple[float, float]]:

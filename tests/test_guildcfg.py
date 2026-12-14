@@ -9,7 +9,7 @@ GOOD = {
     "schema_version": 1,
     "timezone": "America/Denver",
     "home_airports": ["KBJC", "KAPA"],
-    "brief": {"enabled": True, "channel_id": "123456789012345678", "time": "06:30", "airports": ["KBJC"]},
+    "brief": {"enabled": True, "channel_id": "123456789012345678", "times": ["06:30"], "airports": ["KBJC"]},
     "alerts": {"enabled": True, "channel_id": "223456789012345678", "area": {"airports": ["KBJC"], "radius_nm": 30}},
     "mountain": {"enabled": True, "region": "co_front_range", "passes": ["berthoud", "kenosha"]},
 }
@@ -21,16 +21,29 @@ def test_defaults_are_valid():
 
 def test_defaults_come_from_schema():
     d = guildcfg.defaults()
-    assert d["brief"]["time"] == "06:30"
+    assert d["brief"]["times"] == ["06:30", "18:00"]
     assert d["brief"]["enabled"] is False
     assert d["alerts"]["triggers"]["metar_gust_kt"] == 35
     assert d["commands"]["metar"] is True
 
 
 def test_effective_overlays_stored_values():
-    eff = guildcfg.effective({"schema_version": 1, "brief": {"time": "07:15"}})
-    assert eff["brief"]["time"] == "07:15"
+    eff = guildcfg.effective({"schema_version": 1, "brief": {"times": ["07:15"]}})
+    assert eff["brief"]["times"] == ["07:15"]
     assert eff["brief"]["include"]["tafs"] is True
+
+
+def test_an_old_single_brief_time_becomes_that_time_and_the_outlook():
+    old = {"schema_version": 1, "brief": {"enabled": True, "time": "04:30"}}
+    eff = guildcfg.effective(old)
+    assert eff["brief"]["times"] == ["04:30", "18:00"] and "time" not in eff["brief"]
+    assert old["brief"]["time"] == "04:30"  # the stored document isn't touched
+    assert guildcfg.effective({"schema_version": 1, "brief": {"time": "18:00"}})["brief"]["times"] == ["18:00"]
+    # An imported old file is upgraded before it's validated.
+    doc = guildcfg.parse_import(json.dumps(old).encode())
+    assert doc["brief"] == {"enabled": True, "times": ["04:30", "18:00"]}
+    # Nonsense passes through to validation, which names it.
+    assert guildcfg.validate(guildcfg.upgrade({"schema_version": 1, "brief": {"time": 5}}))
 
 
 def test_good_config_validates():
@@ -40,7 +53,10 @@ def test_good_config_validates():
 @pytest.mark.parametrize(
     "patch, fragment",
     [
-        ({"brief": {"time": "6:30"}}, "brief.time"),
+        ({"brief": {"times": ["6:30"]}}, "brief.times.0"),
+        ({"brief": {"times": []}}, "brief.times"),
+        ({"brief": {"times": [f"{h:02d}:00" for h in range(24)] + ["00:30"]}}, "brief.times"),
+        ({"brief": {"times": ["06:30", "06:30"]}}, "brief.times"),
         ({"home_airports": ["K!X"]}, "home_airports.0"),
         ({"surprise": 1}, "Additional properties"),
         ({"brief": {"channel_id": 123456789012345678}}, "brief.channel_id"),
@@ -72,8 +88,8 @@ def test_parse_import_errors():
 
 def test_diff_lists_only_effective_changes():
     before = {"schema_version": 1}
-    after = {"schema_version": 1, "brief": {"time": "07:00", "enabled": False}}
-    assert guildcfg.diff(before, after) == [("brief.time", "06:30", "07:00")]
+    after = {"schema_version": 1, "brief": {"times": ["07:00"], "enabled": False}}
+    assert guildcfg.diff(before, after) == [("brief.times", ["06:30", "18:00"], ["07:00"])]
     assert guildcfg.diff(guildcfg.defaults(), {"schema_version": 1}) == []
 
 
@@ -118,7 +134,7 @@ def test_semantic_missing_channel_and_permissions():
 
 def test_semantic_enabled_without_channel():
     problems, _ = check({"schema_version": 1, "home_airports": ["KBJC"], "brief": {"enabled": True}})
-    assert problems == ["Morning brief is on but has no channel."]
+    assert problems == ["Daily brief is on but has no channel."]
 
 
 def test_semantic_forum_tag_on_text_channel_warns():

@@ -70,6 +70,8 @@ input[type=time] { max-width: 140px; }
 .toggle { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .section-body[aria-disabled=true] { opacity: 0.5; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.times .row { margin-top: 6px; }
+.times .row:first-child { margin-top: 0; }
 button, .button {
   font: inherit;
   font-weight: 600;

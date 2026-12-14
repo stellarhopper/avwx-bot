@@ -1,7 +1,7 @@
 # avwx-bot
 
 Aviation weather for Discord servers. Pilots can look things up with slash
-commands, and the bot can post automatically: a morning brief, and short-notice
+commands, and the bot can post automatically: daily briefs, and short-notice
 alerts when severe weather is about to arrive. Mountain-flying information
 (pass conditions, ridge-level winds, wave risk, density altitude) is built in
 for the Colorado Front Range.
@@ -40,7 +40,7 @@ says so.
 | `/avwx config show` | Summary of what's switched on |
 | `/avwx config rollback` | Go back to the previous settings |
 | `/avwx enable` / `disable` | Switch one feature on or off |
-| `/avwx post-brief` | Post the morning brief now, to check the channel. Today's scheduled brief still goes out |
+| `/avwx post-brief` | Post a brief now, in the day's thread, to check the channel. The scheduled briefs still go out |
 | `/avwx chat-status` | Whether the club chat runs here, what it has cost today and this month, and which aircraft it knows |
 
 **Which airports a command uses:** the ones you type. If you type none, it uses
@@ -103,9 +103,15 @@ ordinary messages, or to a **forum**, where each one becomes its own post.
 
 ## Automatic posts
 
-**Morning brief.** The brief is posted at a set local time on the days you
-choose. It's skipped if the bot was down for more than an hour past that time,
-and it never posts twice in one day. Each section is fetched separately, so a
+**Daily briefs.** A brief is posted at each local time you list (up to 24),
+for the days you choose. Each day's briefs share one thread: a forum post, or
+in a text channel a thread on the day's first brief. A brief from 18:00 on is
+an outlook for the next day. It opens that day's thread, and its TAF strips and
+winds aloft cover that day from 06:00. So with the default times, 06:30 and
+18:00, the evening outlook starts the thread and the morning brief follows in
+it. A brief is skipped if the bot was down for more than an hour past its time,
+and none posts twice. Older configs with a single `time` get that time plus
+18:00. Each section is fetched separately, so a
 source that's down costs only its own section, and the image says which
 section is missing. The image includes the aviation part of the NWS forecast
 discussion. `/brief` posts the same way on demand. Neither posts raw reports or
@@ -148,7 +154,7 @@ A flying club can talk to the bot about flights. @mention it in a chat channel:
 > N648F, landing at Granby and Steamboat. Max gross. What should I know?
 
 In a text channel the bot opens a thread on that message. In an existing thread,
-such as the morning brief's forum post, it answers in place. After that it
+such as a day's brief thread, it answers in place. After that it
 answers every message in the thread without being mentioned, until the thread
 has been quiet for a few hours (`chat.idle_hours`). A new @mention picks it up
 again. A mention with nothing else in it ("@avwx-bot ^") picks up the question

@@ -2,7 +2,7 @@
 
 A conversation starts when a member @mentions the bot in one of the server's
 chat channels. In a text channel the bot opens a thread on that message; in a
-thread that already exists (the morning brief's forum post, say) it answers
+thread that already exists (a day's brief thread, say) it answers
 in place. From then on it answers every message in the thread, mention or
 not, until the thread has been quiet for `chat.idle_hours`. After that a new
 @mention picks it up again.

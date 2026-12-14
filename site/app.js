@@ -6,6 +6,9 @@ const SCHEMA_URL = "config.schema.json";
 const REGIONS_URL = "regions.json";
 
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+// From this local time a brief is for the next day (bot/guildcfg.py NEXT_DAY_FROM).
+const NEXT_DAY_FROM = "18:00";
+const MAX_BRIEF_TIMES = 24;
 const COMMANDS = ["metar", "taf", "brief", "winds", "pirep", "discussion", "mountain", "alerts"];
 const BRIEF_PARTS = {
   tafs: "TAFs",
@@ -171,6 +174,55 @@ function timeInput(path) {
   return input;
 }
 
+// The brief's times: one row each, added and removed here. A row says which
+// day's thread its brief goes in, since that's the part people get wrong.
+function timesInput(path) {
+  const wrap = el("div", { class: "times" });
+  const times = () => get(path) || [];
+  const draw = () => {
+    const rows = times().map((value, i) => {
+      const note = el("span", { class: "muted" });
+      const describe = (v) => {
+        note.textContent = !v ? "" : v >= NEXT_DAY_FROM ? "Outlook, in the next day's thread" : "In the day's own thread";
+      };
+      const input = el("input", { type: "time", value, "aria-label": `Brief time ${i + 1}` });
+      input.addEventListener("input", () => {
+        const list = [...times()];
+        list[i] = input.value;
+        set(path, list);
+        describe(input.value);
+      });
+      describe(value);
+      const remove = el("button", { type: "button", class: "secondary", disabled: times().length <= 1 }, "Remove");
+      remove.addEventListener("click", () => {
+        set(path, times().filter((_, j) => j !== i));
+        draw();
+      });
+      return el("div", { class: "row" }, input, remove, note);
+    });
+    const add = el("button", { type: "button", class: "secondary", disabled: times().length >= MAX_BRIEF_TIMES }, "Add a time");
+    add.addEventListener("click", () => {
+      set(path, [...times(), nextFreeHour(times())]);
+      draw();
+    });
+    wrap.replaceChildren(...rows, el("div", { class: "row" }, add));
+  };
+  draw();
+  return wrap;
+}
+
+// A new row's starting value: an hour after the latest time, on the hour,
+// skipping any already listed.
+function nextFreeHour(list) {
+  const hours = list.filter(Boolean).map((t) => Number(t.slice(0, 2)));
+  let h = hours.length ? (Math.max(...hours) + 1) % 24 : 6;
+  for (let i = 0; i < 24; i++, h = (h + 1) % 24) {
+    const t = `${String(h).padStart(2, "0")}:00`;
+    if (!list.includes(t)) return t;
+  }
+  return "";
+}
+
 function selectInput(path, options, { blank, onChange } = {}) {
   const select = el("select");
   if (blank !== undefined) select.append(el("option", { value: "" }, blank));
@@ -286,8 +338,11 @@ function briefSection() {
     fill(body,
       channelPicker("brief", draw),
       forumTagPicker("brief"),
-      field("Time", timeInput("brief.time"), `Local time, ${config.timezone}.`),
-      groupField("Days", multiCheck("brief.days", WEEKDAYS.map((d) => ({ value: d, label: d[0].toUpperCase() + d.slice(1) })))),
+      groupField("Times", timesInput("brief.times"),
+        `Local times, ${config.timezone}, up to ${MAX_BRIEF_TIMES}. Each day's briefs share a thread, opened by its first one. ` +
+        `From ${NEXT_DAY_FROM} a brief is an outlook for the next day and opens (or goes in) that day's thread.`),
+      groupField("Days", multiCheck("brief.days", WEEKDAYS.map((d) => ({ value: d, label: d[0].toUpperCase() + d.slice(1) }))),
+        "The days briefs are for. An evening outlook counts as the next day's."),
       field("Airports", stationsInput("brief.airports"), "Leave empty to use the home airports. Up to 12."),
       field("Winds-aloft site", textInput("brief.winds_aloft_station", { placeholder: "e.g. DEN", transform: (v) => v.trim().toUpperCase() }),
         "Three-letter forecast site. Leave empty for the one nearest the first airport."),
@@ -300,7 +355,7 @@ function briefSection() {
     body.setAttribute("aria-disabled", String(!get("brief.enabled")));
   };
   draw();
-  return card("Morning brief", toggle("brief.enabled", "Post a brief every morning", draw), body);
+  return card("Daily briefs", toggle("brief.enabled", "Post briefs automatically", draw), body);
 }
 
 function alertsSection() {
@@ -399,7 +454,7 @@ function exportDoc() {
 function refresh() {
   const doc = exportDoc();
   const errors = validate(schema, doc);
-  if (doc.brief?.enabled && !doc.brief.channel_id) errors.push("Morning brief: choose a channel.");
+  if (doc.brief?.enabled && !doc.brief.channel_id) errors.push("Daily briefs: choose a channel.");
   if (doc.alerts?.enabled && !doc.alerts.channel_id) errors.push("Alerts: choose a channel.");
   const list = $("#errors");
   list.replaceChildren(...errors.map((e) => el("li", {}, e)));
@@ -427,9 +482,20 @@ async function copy() {
 
 // ------------------------------------------------------------- loading
 
+// An older config in today's shape, as bot/guildcfg.py upgrade() does: the
+// brief's single `time` became a list of `times`, the old time plus the
+// evening outlook.
+function upgrade(doc) {
+  const brief = doc?.brief;
+  if (!brief || typeof brief !== "object" || !("time" in brief)) return doc;
+  const { time, ...rest } = brief;
+  if (!("times" in rest) && typeof time === "string") rest.times = [...new Set([time, NEXT_DAY_FROM])].sort();
+  return { ...doc, brief: rest };
+}
+
 function start(doc) {
   hints = doc._guild || null;
-  config = merge(defaultsFor(schema), doc);
+  config = merge(defaultsFor(schema), upgrade(doc));
   config.schema_version = 1;
   $("#server-line").textContent = hints ? `Editing settings for ${hints.name}` : "Editing a config without a server attached — channels are entered by ID.";
   form.replaceChildren(generalSection(), briefSection(), alertsSection(), mountainSection(), chatSection());

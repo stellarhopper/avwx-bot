@@ -48,7 +48,7 @@ FEATURES = {
     "chat": ("chat", "enabled"),
 }
 FEATURE_CHOICES = [
-    app_commands.Choice(name="Morning brief (automatic post)", value="morning-brief"),
+    app_commands.Choice(name="Daily briefs (automatic posts)", value="morning-brief"),
     app_commands.Choice(name="Severe-weather alerts (automatic post)", value="alerts"),
     app_commands.Choice(name="Mountain flying", value="mountain"),
     app_commands.Choice(name="/metar", value="metar"),
@@ -353,7 +353,7 @@ class Admin(commands.Cog):
     async def disable(self, interaction: discord.Interaction, feature: app_commands.Choice[str]) -> None:
         await self._switch(interaction, feature.value, False)
 
-    @avwx.command(name="post-brief", description="Post the morning brief now, to check the channel and layout")
+    @avwx.command(name="post-brief", description="Post a brief now, in the day's thread, to check the channel and layout")
     async def post_brief(self, interaction: discord.Interaction) -> None:
         if not await perms.require_admin(self.bot.store, interaction):
             return
@@ -366,13 +366,13 @@ class Admin(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         briefs = self.bot.get_cog("Briefs")
         try:
-            posted = await briefs.post_brief(interaction.guild, cfg, day=None)
+            posted = await briefs.post_brief(interaction.guild, cfg)
         except (posting.PostError, SourceError) as exc:
             await interaction.followup.send(f"Couldn't post the brief: {exc}", ephemeral=True)
             return
         where = f"<#{posted.thread_id}>" if posted.thread_id else f"<#{posted.channel_id}>"
         await interaction.followup.send(
-            f"Posted to {where}. Today's scheduled brief will still go out as normal.", ephemeral=True
+            f"Posted to {where}. The scheduled briefs will still go out as normal.", ephemeral=True
         )
 
     @avwx.command(name="chat-status", description="Chat: whether it's running here, what it has cost, and the aircraft")
@@ -406,8 +406,8 @@ def summary(stored: dict | None) -> str:
         f"**Time zone:** {eff['timezone']}",
         f"**Home airports:** {', '.join(eff.get('home_airports') or []) or '—'}",
         f"**Commands on:** {cmds}",
-        f"**Morning brief:** {_onoff(brief['enabled'])}"
-        + (f" — {brief['time']} in <#{brief['channel_id']}>" if brief.get("channel_id") else ""),
+        f"**Daily briefs:** {_onoff(brief['enabled'])}"
+        + (f" — {', '.join(sorted(brief['times']))} in <#{brief['channel_id']}>" if brief.get("channel_id") else ""),
         f"**Alerts:** {_onoff(alerts['enabled'])}"
         + (f" — in <#{alerts['channel_id']}>, {alerts['area']['radius_nm']} nm around "
            f"{', '.join(alerts['area'].get('airports') or eff.get('home_airports') or []) or '—'}"
