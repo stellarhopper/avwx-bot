@@ -12,7 +12,7 @@ from bot import clock, guildcfg, icing
 from bot.chat import tools
 from bot.fleet import FleetCache
 from bot.render import icing as icing_render
-from bot.sources.awc import Metar, Station
+from bot.sources.awc import Metar, Pirep, Station
 from bot.sources.openmeteo import FreezingLevels
 from conftest import fixture_json, fixture_text
 from test_chat_tools import CLUB
@@ -34,6 +34,7 @@ def api(ident="kstl", **overrides):
         "airsigmet": (200, fixture_text("icing/airsigmet.json")),
         "pirep": (200, fixture_text(f"icing/pirep_{ident}.json")),
         "metar": (200, fixture_text("icing/metar.json")),
+        "taf": (200, fixture_text("icing/taf.json")),
         "stationinfo": (200, fixture_text("icing/stationinfo.json")),
         "openmeteo": (200, fixture_text(f"icing/openmeteo_fzlvl_{ident}.json")),
         **overrides,
@@ -86,7 +87,8 @@ async def test_st_louis_night_of_icing():
     assert lines[0] == ("Moderate icing forecast over KSTL from 00:00 to 09:00 (G-AIRMET), "
                         "freezing level (surface–6,000 ft) to FL180.")
     assert lines[1] == "Freezing level 4,400 ft now, falling to 900 ft by 09:00."
-    assert lines[2].startswith("3 icing PIREPs within 100 nm in the last 3 h; strongest LGT RIME")
+    assert lines[2].startswith("Cloud above the freezing level")
+    assert lines[3].startswith("3 icing PIREPs within 100 nm in the last 3 h; strongest LGT RIME")
     assert "GFS model" in lines[-1]
 
 
@@ -122,7 +124,7 @@ def test_freezing_level_at_and_reaching_the_surface():
 
 async def test_freezing_precipitation_and_quiet_conditions():
     metar = Metar.from_api({**fixture_json("icing/metar.json")[0], "wxString": "-FZRA BR"})
-    r = await stl(metar=metar, fetch_metar=False)
+    r = await stl(metar=metar, fetch_reports=False)
     assert r.attention(CENTRAL)[0] == "KSTL is reporting freezing precipitation (-FZRA)."
 
     quiet = icing.IcingReport("KSTL", "St Louis", station().position, 535, ICING_TIME, ICING_TIME, 12, 25)
@@ -175,3 +177,61 @@ async def test_chat_gets_the_attention_list_and_the_card():
     content, err = await tools.run(ctx, "attach_card", {"kind": "icing", "airports": ["KSTL"]})
     assert not err and ctx.attachments[0].filename == "icing.png"
     assert "Moderate icing" in json.loads(content)["attention"][0]
+
+
+# ---------------------------------------------------------------- clouds
+
+
+async def test_metar_and_taf_cloud_layers_over_the_window():
+    r = await stl()
+    assert r.cloud_lines(CENTRAL) == [
+        "Now (METAR 21:51): BKN 8,500 ft, OVC 25,000 ft above the ground",
+        "22:53–04:00 (TAF): OVC 5,000 ft above the ground",
+        "04:00–10:53 (TAF): BKN 1,500 ft above the ground, -SN",
+        "07:00–10:53 (TEMPO): OVC 700 ft above the ground, -SN",
+    ]
+    # Bases above the GFS freezing level, the METAR's included. OVC 25,000 is
+    # above the icing forecast's FL180 top, so it isn't worth saying.
+    assert r.cloud_above_freezing(CENTRAL) == (
+        "Cloud above the freezing level, so below 0°C in cloud (bases above the ground): "
+        "BKN 8,500 ft now (METAR); OVC 5,000 ft from 22:53 (TAF); BKN 1,500 ft from 05:00 (TAF).")
+    assert r.cloud_above_freezing(CENTRAL) in r.attention(CENTRAL)
+
+
+async def test_an_outlook_has_no_metar_clouds():
+    r = await stl(start=ICING_TIME + timedelta(hours=9))
+    # BKN015 -SN, then OVC015 from 18Z and OVC050 from 23Z; no METAR, since
+    # it says nothing about tomorrow.
+    assert [span.source for span in r.cloud_spans()] == ["TAF", "TAF", "TAF", "TEMPO"]
+
+
+def test_a_ceiling_without_a_layer_is_an_obscured_sky():
+    assert icing.cloud_layers([], 300) == (("VV", 300),)
+    assert icing.cloud_layers([{"cover": "OVC", "base": 300}], 300) == (("OVC", 300),)
+    assert icing.cloud_layers([{"cover": "CLR"}]) == ()
+
+
+def test_pilots_reported_cloud_tops():
+    # Real PIREPs from around Columbus, OH, captured at 05:41Z on 14 Dec.
+    reps = [Pirep.from_api(d) for d in fixture_json("icing/pirep_clouds_kcmh.json")]
+    tops = [(p, t) for p in reps for t in p.cloud_tops()]
+    assert tops and all(cover in ("FEW", "SCT", "BKN", "OVC") and top > 0 for _, (cover, top) in tops)
+    # "OVC044" is a top of 4,400 ft; a layer with no top given doesn't count.
+    fwa = next(p for p in reps if "/SK OVC044" in p.raw)
+    assert fwa.cloud_tops() == [("OVC", 4400)]
+    assert not next(p for p in reps if "/SK 015OVC" in p.raw).cloud_tops()
+
+    r = icing.IcingReport("KCMH", "Columbus", (39.99, -82.89), 815, ICING_TIME, ICING_TIME, 12, 25)
+    r.cloud_pireps = sorted((p for p in reps if p.cloud_tops()), key=lambda p: p.observed, reverse=True)
+    line = r.tops_line(ZoneInfo("America/New_York"))
+    assert line.startswith("Cloud tops reported by pilots within 100 nm: ") and line.endswith("(above sea level).")
+    icing_render.card(r, ZoneInfo("America/New_York"))
+
+
+async def test_chat_gets_the_clouds_too():
+    c = api()
+    cfg = guildcfg.effective({"schema_version": 1, "timezone": "America/Chicago", "home_airports": ["KSTL"]})
+    ctx = tools.ToolContext(c.awc, c.nws, FleetCache(CLUB), cfg, lambda: ICING_TIME)
+    out = json.loads((await tools.run(ctx, "icing", {"airport": None}))[0])
+    assert out["clouds_metar_taf"][1] == "22:53–04:00 (TAF): OVC 5,000 ft above the ground"
+    assert any(a.startswith("Cloud above the freezing level") for a in out["attention"])

@@ -1,11 +1,15 @@
 """The icing card, and the icing section of the brief.
 
-Both are built around one chart: altitude against time at the airport. The
-G-AIRMET icing layer is drawn for each 3-hour snapshot, solid where the area
-covers the airport and outlined where it's only within the radius; where its
-base is the freezing level, the band the freezing level spans is shaded
-darker, since the icing starts somewhere in it. Over that go the GFS freezing
-level and the icing PIREPs, at the time and height they were reported.
+Both are built around one chart: altitude against time at the airport, above
+sea level throughout (METAR and TAF cloud bases, given above the ground, are
+moved up by the field elevation). The G-AIRMET icing layer is drawn for each
+3-hour snapshot, solid where the area covers the airport and outlined where
+it's only within the radius; where its base is the freezing level, the band
+the freezing level spans is shaded darker, since the icing starts somewhere
+in it. Over that go the cloud bases from the METAR (up to now) and TAF
+(after), shaded by cover, with TEMPO/PROB groups outlined; then the GFS
+freezing level, and the icing PIREPs and pilot-reported cloud tops, at the
+time and height they were reported.
 """
 
 from __future__ import annotations
@@ -27,6 +31,11 @@ FREEZING = ACCENT
 PIREP_COLORS = {1: TEXT, 2: TEXT, 3: WARN, 4: DANGER}
 PAST_HOURS = 3  # the chart shows this much before now, for the PIREPs
 AXIS_W = 52
+# Cloud bases: a band this tall from the base up. Tops aren't reported, so it
+# marks where cloud starts, not how thick it is.
+CLOUD_BAND = 7
+CLOUD_COLORS = {"FEW": (108, 115, 128), "SCT": (140, 147, 160), "BKN": (182, 188, 200), "OVC": (222, 226, 234),
+                "VV": (222, 226, 234)}
 
 
 def _top_ft(report: IcingReport) -> int:
@@ -44,7 +53,8 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
     """Draw the chart in the box; returns the y below its time labels."""
     t0, t1 = _span(report)
     top_ft = _top_ft(report)
-    px, pw = x + AXIS_W, w - AXIS_W - 8
+    # The right margin holds the freezing level's 0°C label, clear of the clouds.
+    px, pw = x + AXIS_W, w - AXIS_W - 34
 
     def tx(t: datetime) -> float:
         return px + pw * (t - t0) / (t1 - t0)
@@ -85,6 +95,8 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
         else:
             c.rect(left + 1, fy(top), right - left - 2, fy(base) - fy(top), outline=ICE)
 
+    _clouds(c, report, tx, fy, t0, t1)
+
     # Now.
     if t0 < report.generated < t1:
         nx = tx(report.generated)
@@ -96,7 +108,7 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
               if t0 <= t <= t1]
     if len(points) >= 2:
         c.line(points, fill=FREEZING, width=2)
-        c.text(points[-1][0] - 2, points[-1][1] - 3, "0°C", style="semibold", size=9, fill=FREEZING, anchor="rd")
+        c.text(px + pw + 4, points[-1][1], "0°C", style="semibold", size=9, fill=FREEZING, anchor="lm")
 
     # Icing PIREPs, a bar for a reported layer, a dot for a single level.
     for p in report.pireps:
@@ -108,6 +120,15 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
             c.rect(cx - 2, fy(p.icing_top * 100), 4, fy(p.icing_base * 100) - fy(p.icing_top * 100), fill=color)
         elif p.flight_level:
             c.circle(cx, fy(p.flight_level * 100), 3.5, fill=color, outline=BG)
+
+    # Cloud tops pilots reported: a bracket closing the layer from above.
+    for p in report.cloud_pireps:
+        if p.observed is None or not (t0 <= p.observed <= t1):
+            continue
+        cx = tx(p.observed)
+        for _cover, top in p.cloud_tops():
+            ty = fy(top)
+            c.line([(cx - 6, ty + 4), (cx - 6, ty), (cx + 6, ty), (cx + 6, ty + 4)], fill=CLOUD_COLORS["OVC"], width=2)
 
     c.rect(px, y, pw, h, outline=BORDER)
     # Hours, local over Zulu, every 3.
@@ -125,6 +146,36 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
     return y + h + 30
 
 
+def _clouds(c: Canvas, report: IcingReport, tx, fy, t0, t1) -> None:
+    """Cloud bases as bands, labelled like the report (BKN015) where there's room."""
+    ceiling = _top_ft(report)
+    for span in report.cloud_spans():
+        left, right = tx(max(span.start, t0)), tx(min(span.end, t1))
+        if span.source == "METAR":
+            left = min(left, right - 14)  # an observation is a moment; give it a visible stub
+        if right - left < 2:
+            continue
+        for cover, base in span.layers:
+            if base + report.elevation_ft + 1000 > ceiling:
+                continue  # above the chart; the Clouds list still has it
+            by = fy(base + report.elevation_ft)
+            color = CLOUD_COLORS.get(cover, CLOUD_COLORS["OVC"])
+            if span.conditional or cover == "FEW":
+                c.rect(left, by - CLOUD_BAND, right - left, CLOUD_BAND, outline=color)
+            else:
+                c.rect(left, by - CLOUD_BAND, right - left, CLOUD_BAND, fill=color)
+            label = f"{cover}{base // 100:03d}"
+            if span.conditional:
+                label = f"{span.source} {label}"
+            if right - left >= c.text_width(label, style="semibold", size=8) + 6:
+                # TEMPO/PROB labels go under their band: they're usually
+                # the lower layer, and the prevailing one's label is above.
+                if span.conditional:
+                    c.text(left + 3, by + 2, label, style="semibold", size=8, fill=color, anchor="la")
+                else:
+                    c.text(left + 3, by - CLOUD_BAND - 2, label, style="semibold", size=8, fill=color, anchor="ld")
+
+
 def legend(c: Canvas, x: float, y: float, report: IcingReport) -> float:
     """A key to what's on this chart, and only that."""
     t0, t1 = _span(report)
@@ -140,6 +191,22 @@ def legend(c: Canvas, x: float, y: float, report: IcingReport) -> float:
     if report.freezing is not None:
         items.append((lambda cx, cy: c.line([(cx, cy), (cx + 14, cy)], fill=FREEZING, width=2),
                       "Freezing level (GFS model)"))
+    spans = report.cloud_spans()
+    if any(span.layers for span in spans):
+        def clouds(cx, cy):
+            for i, cover in enumerate(("FEW", "SCT", "BKN", "OVC")):
+                color = CLOUD_COLORS[cover]
+                if cover == "FEW":
+                    c.rect(cx + i * 12, cy - 3, 9, 6, outline=color)
+                else:
+                    c.rect(cx + i * 12, cy - 3, 9, 6, fill=color)
+
+        items.append((clouds, "Cloud base, METAR then TAF: FEW, SCT, BKN, OVC (tops not reported)", 45))
+    if any(span.conditional and span.layers for span in spans):
+        items.append((lambda cx, cy: c.rect(cx, cy - 3, 14, 6, outline=CLOUD_COLORS["OVC"]), "TAF TEMPO / PROB layer"))
+    if any(p.observed and t0 <= p.observed <= t1 for p in report.cloud_pireps):
+        items.append((lambda cx, cy: c.line([(cx + 1, cy + 4), (cx + 1, cy), (cx + 13, cy), (cx + 13, cy + 4)],
+                                            fill=CLOUD_COLORS["OVC"], width=2), "Cloud top reported by a pilot"))
     shown = [p for p in report.pireps if p.observed and t0 <= p.observed <= t1]
     if any(_layer_reported(p) for p in shown):
         items.append((lambda cx, cy: c.rect(cx + 5, cy - 7, 4, 14, fill=TEXT),
@@ -202,6 +269,19 @@ def _card(c: Canvas, report: IcingReport, tz) -> float:
     y = attention_block(c, PAD, y, WIDTH - 2 * PAD, notes) + 14
     y = chart(c, PAD, y, WIDTH - 2 * PAD, 220, report, tz)
     y = legend(c, PAD + AXIS_W, y, report) + 14
+
+    y = _section(c, y, "Clouds", "METAR and TAF, heights above the ground")
+    lines = report.cloud_lines(tz)
+    if lines:
+        rows = [row for line in lines for row in c.wrap(line, WIDTH - 2 * PAD - 24, size=11)]
+        h = 10 + 18 * len(rows)
+        c.rect(PAD, y, WIDTH - 2 * PAD, h, fill=PANEL, radius=8)
+        for i, row in enumerate(rows):
+            c.text(PAD + 12, y + 5 + 18 * i, row, size=11, fill=TEXT)
+        y += h
+    else:
+        y = _empty(c, y, "No METAR or TAF for this airport.")
+    y += 14
 
     y = _section(c, y, "G-AIRMET icing", f"within {report.radius_nm:g} nm, snapshots every 3 h")
     if report.areas:

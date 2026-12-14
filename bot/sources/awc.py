@@ -307,6 +307,9 @@ class Pirep:
     icing_type: str = ""
     icing_base: int | None = None
     icing_top: int | None = None
+    # Sky cover as reported (/SK): cover, and base and top in feet MSL, where
+    # 0 means not given.
+    clouds: tuple[dict, ...] = ()
 
     @classmethod
     def from_api(cls, d: dict) -> "Pirep":
@@ -325,7 +328,16 @@ class Pirep:
             icing_type=d.get("icgType1") or "",
             icing_base=d.get("icgBas1") if isinstance(d.get("icgBas1"), int) else None,
             icing_top=d.get("icgTop1") if isinstance(d.get("icgTop1"), int) else None,
+            clouds=tuple(c for c in d.get("clouds") or [] if isinstance(c, dict)),
         )
+
+    def cloud_tops(self) -> list[tuple[str, int]]:
+        """(cover, top in feet MSL) for each layer the pilot gave a top for.
+        Tops are what METARs and TAFs can't say."""
+        return [
+            (c.get("cover") or "", c["top"]) for c in self.clouds
+            if isinstance(c.get("top"), int) and c["top"] > 0 and c.get("cover") in ("FEW", "SCT", "BKN", "OVC")
+        ]
 
     @property
     def reports_icing(self) -> bool:

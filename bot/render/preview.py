@@ -57,7 +57,7 @@ def render_all(out: Path) -> list[Path]:
     data.mountain = board
     data.icing = sample_icing(
         "KBJC", NOW, gairmets=[load("gairmet.json")], pireps="pirep.json", freezing="openmeteo_fzlvl.json",
-        metars=load("metar.json"), stations=[{"icaoId": "KBJC", "site": "Broomfield/Jeffco", "lat": 39.909,
+        metars=load("metar.json"), tafs=load("taf.json"), stations=[{"icaoId": "KBJC", "site": "Broomfield/Jeffco", "lat": 39.909,
                                               "lon": -105.117, "elev": 1729}],
     )
     save("brief.png", brief.render(data))
@@ -68,7 +68,7 @@ def render_all(out: Path) -> list[Path]:
     stl = sample_icing(
         "KSTL", ICING_NOW, gairmets=[load(f"icing/gairmet_zulu_f{h}.json") for h in (0, 3, 6, 9, 12)],
         pireps="icing/pirep_kstl.json", freezing="icing/openmeteo_fzlvl_kstl.json",
-        metars=load("icing/metar.json"), stations=load("icing/stationinfo.json"),
+        metars=load("icing/metar.json"), tafs=load("icing/taf.json"), stations=load("icing/stationinfo.json"),
     )
     save("icing.png", icing_render.card(stl, fmt.zone("America/Chicago")))
     w = sample_brief().winds
@@ -115,7 +115,7 @@ def sample_board() -> mountain.MountainBoard:
 ICING_NOW = datetime(2026, 12, 14, 4, 53, 55, tzinfo=timezone.utc)
 
 
-def sample_icing(ident, now, *, gairmets, pireps, freezing, metars, stations) -> icing.IcingReport:
+def sample_icing(ident, now, *, gairmets, pireps, freezing, metars, stations, tafs=()) -> icing.IcingReport:
     """An icing report from fixtures, the way icing.build would make it."""
     info = next(d for d in stations if d["icaoId"] == ident)
     station = awc.Station(ident, info["site"], info["lat"], info["lon"], info["elev"] * 3.28084, "", "US")
@@ -126,8 +126,10 @@ def sample_icing(ident, now, *, gairmets, pireps, freezing, metars, stations) ->
     )
     report.areas = icing.areas_near(areas, station.position, icing.RADIUS_NM, now, report.end)
     report.freezing = openmeteo.parse_freezing_levels(load(freezing))
-    report.pireps = sorted((p for p in (awc.Pirep.from_api(d) for d in load(pireps)) if p.reports_icing),
-                           key=lambda p: p.observed or now, reverse=True)
+    reps = [awc.Pirep.from_api(d) for d in load(pireps)]
+    report.pireps = sorted((p for p in reps if p.reports_icing), key=lambda p: p.observed or now, reverse=True)
+    report.cloud_pireps = sorted((p for p in reps if p.cloud_tops()), key=lambda p: p.observed or now, reverse=True)
+    report.taf = next((Taf.from_api(d) for d in tafs if d["icaoId"] == ident), None)
     report.metar = next((Metar.from_api(d) for d in metars if d["icaoId"] == ident), None)
     return report
 

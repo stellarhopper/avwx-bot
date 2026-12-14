@@ -208,7 +208,7 @@ async def gather(
     if include.get("icing", True) and airports and airports[0] in stations:
         tasks["icing"] = icing.build(
             awc, stations[airports[0]], now=now, radius_nm=radius, start=target,
-            metar=(metars or {}).get(airports[0]), fetch_metar=False,
+            metar=(metars or {}).get(airports[0]), taf=(tafs or {}).get(airports[0]), fetch_reports=False,
         )
     names = {
         "hazards": "AIRMETs/SIGMETs",

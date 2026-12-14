@@ -272,6 +272,11 @@ def icing(report, tz) -> dict:
         "freezing_level_gfs_model": [
             {"time": when(t, tz), "level": "surface" if report.at_surface(ft) else feet(ft)} for t, ft in hours
         ],
+        "clouds_metar_taf": report.cloud_lines(tz),
+        "cloud_tops_from_pireps": [
+            {"cover": cover, "top_ft_msl": top, "aircraft": p.aircraft, "time": when(p.observed, tz)}
+            for p in report.cloud_pireps[:6] for cover, top in p.cloud_tops()
+        ],
         "icing_sigmets": [s.raw for s in report.sigmets],
         "icing_pireps": [{"summary": pirep_summary(p, tz), "raw": p.raw} for p in report.pireps[:8]],
         "metar": report.metar.raw if report.metar else None,

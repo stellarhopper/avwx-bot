@@ -12,6 +12,10 @@ Each source is named wherever it's shown, because they differ in kind:
   sources/openmeteo.py). It's labelled as model data.
 - PIREPs (100 nm, 3 h) and SIGMETs say what's been found and where icing is
   severe; the METAR says if freezing precipitation is falling.
+- Cloud layers come from the METAR (now) and the TAF (after), as bases above
+  the ground, the way they're reported; neither gives tops, so tops come
+  only from PIREPs that report them. Cloud above the freezing level is below
+  0°C, which with icing forecast is the thing to see.
 
 None of this judges whether a flight is safe in icing. It says where and when
 icing is forecast or reported and where the freezing level is; `attention()`
@@ -26,7 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from . import hazards
-from .sources.awc import Awc, Hazard, IcingArea, Metar, Pirep, Station
+from .sources.awc import Awc, Hazard, IcingArea, Metar, Pirep, Station, Taf
 from .sources.http import SourceError
 from .sources.openmeteo import FreezingLevels, OpenMeteo
 from .wx import geo
@@ -39,6 +43,45 @@ WINDOW_HOURS = 12
 SNAPSHOT_HALF = timedelta(minutes=90)
 FREEZING_PRECIP = ("FZRA", "FZDZ", "PL", "FZFG")
 _RANK = {"TRC": 1, "LGT": 2, "MOD": 3, "SEV": 4, "HVY": 4}
+# Layers that make a ceiling; FEW and SCT clouds can be flown around.
+SOLID = ("BKN", "OVC", "VV")
+# Cloud higher than the top of any icing forecast nearby (or this, with none)
+# is mostly ice crystals, which don't stick; it isn't worth a mention.
+ICING_CLOUD_CEILING_FT = 18000
+
+
+@dataclass(frozen=True, slots=True)
+class CloudSpan:
+    """The cloud layers reported or forecast for a stretch of time."""
+
+    start: datetime
+    end: datetime
+    layers: tuple[tuple[str, int], ...]  # (cover, base in ft above the ground), lowest first
+    source: str  # METAR, TAF, or a TAF's TEMPO / PROB30 group
+    weather: str = ""
+
+    @property
+    def conditional(self) -> bool:
+        return self.source not in ("METAR", "TAF")
+
+
+def cloud_layers(clouds: list[dict], ceiling_ft: int | None = None) -> tuple[tuple[str, int], ...]:
+    """(cover, base AGL) from a METAR or TAF group. A ceiling with no BKN or
+    OVC layer at it is a vertical visibility into an obscured sky (VV)."""
+    out = []
+    for c in clouds:
+        cover, base = (c.get("cover") or "").upper(), c.get("base")
+        if cover in ("FEW", "SCT", "BKN", "OVC") and isinstance(base, (int, float)):
+            out.append((cover, int(base)))
+    if ceiling_ft is not None and not any(cover in ("BKN", "OVC") and base == ceiling_ft for cover, base in out):
+        out.append(("VV", int(ceiling_ft)))
+    return tuple(sorted(out, key=lambda layer: layer[1]))
+
+
+def describe_layers(layers) -> str:
+    if not layers:
+        return "no cloud reported"
+    return ", ".join(f"{cover} {feet(base)}" for cover, base in layers) + " above the ground"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +111,96 @@ class IcingReport:
     sigmets: list[Hazard] = field(default_factory=list)
     pireps: list[Pirep] = field(default_factory=list)  # icing reported, newest first
     metar: Metar | None = None
+    taf: Taf | None = None
+    cloud_pireps: list[Pirep] = field(default_factory=list)  # any that report cloud tops, newest first
     problems: list[str] = field(default_factory=list)
+
+    @property
+    def live(self) -> bool:
+        """The window starts now, not at an outlook's morning."""
+        return abs(self.start - self.generated) <= timedelta(minutes=30)
+
+    def cloud_spans(self) -> list[CloudSpan]:
+        """The METAR's layers up to now, then the TAF's for the window, hour by
+        hour and merged where they don't change, then its TEMPO and PROB groups."""
+        out: list[CloudSpan] = []
+        m = self.metar
+        if self.live and m is not None and m.observed is not None:
+            out.append(CloudSpan(min(m.observed, self.generated), self.generated,
+                                 cloud_layers(m.clouds, m.ceiling_ft), "METAR", m.weather))
+        if self.taf is None:
+            return out
+        hour = self.start.replace(minute=0, second=0, microsecond=0)
+        while hour < self.end:
+            seg_start, seg_end = max(hour, self.start), min(hour + timedelta(hours=1), self.end)
+            period = self.taf.prevailing_at(seg_start + (seg_end - seg_start) / 2)
+            if period is not None:
+                layers = cloud_layers(period.clouds, period.ceiling_ft)
+                last = out[-1] if out else None
+                if last and last.source == "TAF" and last.end == seg_start and (last.layers, last.weather) == (
+                        layers, period.weather):
+                    out[-1] = CloudSpan(last.start, seg_end, layers, "TAF", period.weather)
+                else:
+                    out.append(CloudSpan(seg_start, seg_end, layers, "TAF", period.weather))
+            hour += timedelta(hours=1)
+        for p in self.taf.periods:
+            if not p.is_conditional or p.start is None or p.end is None:
+                continue
+            if p.end <= self.start or p.start >= self.end:
+                continue
+            label = " ".join(filter(None, [f"PROB{p.probability}" if p.probability else "",
+                                           "TEMPO" if p.change == "TEMPO" else ""])) or (p.change or "TEMPO")
+            out.append(CloudSpan(max(p.start, self.start), min(p.end, self.end),
+                                 cloud_layers(p.clouds, p.ceiling_ft), label, p.weather))
+        return out
+
+    def cloud_lines(self, tz) -> list[str]:
+        """The cloud layers in words, the way the METAR and TAF give them."""
+        out = []
+        for span in self.cloud_spans():
+            if span.source == "METAR":
+                when = f"Now (METAR {_local(span.start, tz)})"
+            else:
+                when = f"{_local(span.start, tz)}–{_local(span.end, tz)} ({span.source})"
+            weather = f", {span.weather}" if span.weather else ""
+            out.append(f"{when}: {describe_layers(span.layers)}{weather}")
+        return out
+
+    def cloud_above_freezing(self, tz) -> str | None:
+        """Broken or overcast layers whose base is at or above the freezing
+        level: inside them it's below 0°C. Prevailing conditions only; the
+        first time each layer does it."""
+        if self.freezing is None:
+            return None
+        highest = max((a.area.top_ft() or 0 for a in self.areas), default=0) or ICING_CLOUD_CEILING_FT
+        found, seen = [], set()
+        for span in self.cloud_spans():
+            if span.conditional:
+                continue
+            times = [span.start] + [t for t, _ in self.freezing.hours if span.start < t < span.end]
+            for cover, base in span.layers:
+                if cover not in SOLID or (cover, base) in seen or base + self.elevation_ft > highest:
+                    continue
+                for t in times:
+                    level = self.freezing.at(t)
+                    if level is not None and base + self.elevation_ft >= level:
+                        seen.add((cover, base))
+                        when = "now" if span.source == "METAR" else f"from {_local(t, tz)}"
+                        found.append(f"{cover} {feet(base)} {when} ({span.source})")
+                        break
+        if not found:
+            return None
+        return ("Cloud above the freezing level, so below 0°C in cloud (bases above the ground): "
+                + "; ".join(found[:4]) + ".")
+
+    def tops_line(self, tz) -> str | None:
+        reports = [
+            f"{cover} {feet(top)} ({', '.join(filter(None, [p.aircraft, _local(p.observed, tz) if p.observed else '']))})"
+            for p in self.cloud_pireps for cover, top in p.cloud_tops()
+        ]
+        if not reports:
+            return None
+        return f"Cloud tops reported by pilots within {PIREP_RADIUS_NM} nm: " + "; ".join(reports[:3]) + " (above sea level)."
 
     @property
     def end(self) -> datetime:
@@ -111,6 +243,8 @@ class IcingReport:
             )
         if line := self.freezing_line(tz):
             out.append(line)
+        if line := self.cloud_above_freezing(tz):
+            out.append(line)
         if self.pireps:
             worst = max(self.pireps, key=lambda p: (icing_rank(p.icing), p.observed or self.generated))
             n = len(self.pireps)
@@ -118,6 +252,8 @@ class IcingReport:
                 f"{n} icing PIREP{'s' if n != 1 else ''} within {PIREP_RADIUS_NM} nm in the last {PIREP_HOURS} h; "
                 f"strongest {pirep_summary(worst, tz)}."
             )
+        if line := self.tops_line(tz):
+            out.append(line)
         if not (self.freezing_precip() or self.sigmets or self.areas or self.pireps):
             out.insert(0,f"No icing forecast within {self.radius_nm:g} nm or reported within {PIREP_RADIUS_NM} nm.")
         if self.freezing is not None:
@@ -228,16 +364,18 @@ async def build(
     start: datetime | None = None,
     hours: int = WINDOW_HOURS,
     metar: Metar | None = None,
-    fetch_metar: bool = True,
+    taf: Taf | None = None,
+    fetch_reports: bool = True,
 ) -> IcingReport:
     """The icing picture at `station` for `hours` from `start` (default now).
     A source that fails is listed in `problems`; the rest still come back.
-    Pass the airport's `metar` with fetch_metar=False when it's already to hand."""
+    Pass the airport's `metar` and `taf` with fetch_reports=False when
+    they're already to hand (the brief has them)."""
     start = start or now
     report = IcingReport(
         station=station.icao, name=station.name, position=station.position,
         elevation_ft=round(station.elevation_ft), generated=now, start=start, hours=hours,
-        radius_nm=radius_nm, metar=metar,
+        radius_nm=radius_nm, metar=metar, taf=taf,
     )
     tasks = {
         "areas": awc.icing_forecast(),
@@ -245,10 +383,11 @@ async def build(
         "sigmets": awc.sigmets(),
         "pireps": awc.pireps(station.icao, PIREP_RADIUS_NM, PIREP_HOURS),
     }
-    if fetch_metar:
+    if fetch_reports:
         tasks["metar"] = awc.metars([station.icao])
+        tasks["taf"] = awc.tafs([station.icao])
     names = {"areas": "Icing G-AIRMETs", "freezing": "Freezing level", "sigmets": "SIGMETs",
-             "pireps": "PIREPs", "metar": "METAR"}
+             "pireps": "PIREPs", "metar": "METAR", "taf": "TAF"}
     results = await asyncio.gather(*tasks.values(), return_exceptions=True)
     for key, value in zip(tasks, results):
         if isinstance(value, SourceError):
@@ -266,8 +405,12 @@ async def build(
         elif key == "pireps":
             reps = [p for p in value if p.reports_icing]
             report.pireps = sorted(reps, key=lambda p: p.observed or now, reverse=True)
+            tops = [p for p in value if p.cloud_tops()]
+            report.cloud_pireps = sorted(tops, key=lambda p: p.observed or now, reverse=True)
         elif key == "metar":
             report.metar = value.get(station.icao)
+        elif key == "taf":
+            report.taf = value.get(station.icao)
     return report
 
 
