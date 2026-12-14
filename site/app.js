@@ -336,9 +336,24 @@ function commandChecks() {
 }
 
 function briefSection() {
-  const body = el("div", { class: "section-body" });
+  // What a brief shows is used by /brief as well as the automatic briefs, so it
+  // stays editable when automatic briefs are off. Only the posting settings
+  // grey out with them.
+  const contents = el("div", { class: "section-body" },
+    el("h3", {}, "What a brief shows"),
+    el("p", { class: "hint" }, "For /brief and for the automatic briefs."),
+    field("Airports", stationsInput("brief.airports"), "Leave empty to use the home airports. Up to 12."),
+    field("Winds-aloft site", textInput("brief.winds_aloft_station", { placeholder: "e.g. DEN", transform: (v) => v.trim().toUpperCase() }),
+      "Three-letter forecast site. Leave empty for the one nearest the first airport."),
+    groupField("Include", (() => {
+      const wrap = el("div", { class: "checks" });
+      for (const [k, label] of Object.entries(BRIEF_PARTS)) wrap.append(checkbox(`brief.include.${k}`, label));
+      return wrap;
+    })()),
+  );
+  const posting = el("div", { class: "section-body" });
   const draw = () => {
-    fill(body,
+    fill(posting,
       channelPicker("brief", draw),
       forumTagPicker("brief"),
       groupField("Times", timesInput("brief.times"),
@@ -346,19 +361,14 @@ function briefSection() {
         `From ${NEXT_DAY_FROM} a brief is an outlook for the next day and opens (or goes in) that day's thread.`),
       groupField("Days", multiCheck("brief.days", WEEKDAYS.map((d) => ({ value: d, label: d[0].toUpperCase() + d.slice(1) }))),
         "The days briefs are for. An evening outlook counts as the next day's."),
-      field("Airports", stationsInput("brief.airports"), "Leave empty to use the home airports. Up to 12."),
-      field("Winds-aloft site", textInput("brief.winds_aloft_station", { placeholder: "e.g. DEN", transform: (v) => v.trim().toUpperCase() }),
-        "Three-letter forecast site. Leave empty for the one nearest the first airport."),
-      groupField("Include", (() => {
-        const wrap = el("div", { class: "checks" });
-        for (const [k, label] of Object.entries(BRIEF_PARTS)) wrap.append(checkbox(`brief.include.${k}`, label));
-        return wrap;
-      })()),
     );
-    body.setAttribute("aria-disabled", String(!get("brief.enabled")));
+    posting.setAttribute("aria-disabled", String(!get("brief.enabled")));
   };
   draw();
-  return card("Daily briefs", toggle("brief.enabled", "Post briefs automatically", draw), body);
+  return card("Briefs", contents,
+    el("h3", {}, "Automatic briefs"),
+    toggle("brief.enabled", "Post briefs automatically", draw),
+    posting);
 }
 
 function alertsSection() {
@@ -457,7 +467,7 @@ function exportDoc() {
 function refresh() {
   const doc = exportDoc();
   const errors = validate(schema, doc);
-  if (doc.brief?.enabled && !doc.brief.channel_id) errors.push("Daily briefs: choose a channel.");
+  if (doc.brief?.enabled && !doc.brief.channel_id) errors.push("Automatic briefs: choose a channel.");
   if (doc.alerts?.enabled && !doc.alerts.channel_id) errors.push("Alerts: choose a channel.");
   const list = $("#errors");
   list.replaceChildren(...errors.map((e) => el("li", {}, e)));
