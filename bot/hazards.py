@@ -135,6 +135,9 @@ def alert_near(alert: Alert, points: list[tuple[float, float]], radius_nm: float
 # ------------------------------------------------------------- winds aloft
 
 
+# The winds-aloft sites: the 163 the FB forecast covered (DEN, GJT...), kept as
+# named points for the winds table now that the model gives it (see
+# sources/windsaloft.py). The FB is retired, so the list is fixed.
 @cache
 def fb_sites() -> dict[str, tuple[float, float]]:
     data = json.loads((ROOT / "data" / "fb_sites.json").read_text(encoding="utf-8"))

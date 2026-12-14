@@ -208,9 +208,9 @@ def _draw(c: Canvas, data: BriefData, radius: int) -> float:
     if data.alerts is not None:
         y = alerts_section(c, y, data) + 18
     if data.winds is not None:
-        source = "GFS model, " if data.winds.model else ""
+        when = data.winds.valid.astimezone(data.tz)
         y = section_title(c, y, f"Winds aloft — {data.winds.site}",
-                          f"{source}valid {data.winds.valid or '—'}, use {data.winds.use or '—'}")
+                          f"model, for {when:%a %H:%M} ({data.winds.valid.astimezone(timezone.utc):%H%MZ})")
         y = winds.table(c, PAD, y, WIDTH - 2 * PAD, data.winds.levels, units=data.units) + 6
         from .mountain import model_note
 
@@ -233,7 +233,7 @@ def _draw(c: Canvas, data: BriefData, radius: int) -> float:
         y += 16
     c.line([(PAD, y + 4), (WIDTH - PAD, y + 4)], fill=BORDER)
     sources = "aviationweather.gov · weather.gov"
-    if (data.winds and data.winds.model) or getattr(data.mountain, "winds_model", None) or data.icing is not None:
+    if data.winds or getattr(data.mountain, "winds_model", None) or data.icing is not None:
         sources += " · open-meteo.com"
     c.text(PAD, y + 12, f"{sources} — for awareness, not an official briefing", size=10, fill=FAINT)
     return y + 34

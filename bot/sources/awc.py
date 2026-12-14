@@ -22,7 +22,6 @@ from .. import clock
 from ..wx import flightcat
 from ..wx.density_alt import FT_PER_M, density_altitude, hpa_to_inhg
 from ..wx.runways import RunwayEnd, magnetic_variation, runway_ends
-from . import windsaloft
 from .http import Http, SourceError
 
 BASE = "https://aviationweather.gov/api/data"
@@ -36,7 +35,6 @@ TTL_PIREP = 300
 TTL_SIGMET = 300
 TTL_GAIRMET = 900
 TTL_CWA = 300
-TTL_WINDS = 1800
 TTL_FIX = 24 * 3600
 
 # AWC accepts a comma list of IDs; keep each request modest.
@@ -644,33 +642,3 @@ class Awc:
     async def cwas(self) -> list[Hazard]:
         data = await self._get("cwa", {}, TTL_CWA)
         return [_cwa(d) for d in data or []]
-
-    async def winds_aloft(self, fcst: str = "06") -> windsaloft.Forecast:
-        """The low- and high-level FB winds, merged into one table per site,
-        or model winds in their place when no FB can be had (Forecast.model
-        says so)."""
-        try:
-            return await self._fb_winds(fcst)
-        except SourceError as fb_error:
-            # Imported here: openmeteo needs hazards, which needs this module.
-            from .openmeteo import OpenMeteo
-
-            try:
-                return await OpenMeteo(self.http).winds_aloft(fcst, clock.now())
-            except SourceError as exc:
-                raise SourceError(f"{fb_error} The model stand-in failed too: {exc}") from exc
-
-    async def _fb_winds(self, fcst: str) -> windsaloft.Forecast:
-        _, low = await self.http.get_text(
-            f"{BASE}/windtemp", {"region": "all", "level": "low", "fcst": fcst}, ttl=TTL_WINDS
-        )
-        _, high = await self.http.get_text(
-            f"{BASE}/windtemp", {"region": "all", "level": "high", "fcst": fcst}, ttl=TTL_WINDS
-        )
-        forecast = windsaloft.parse(low + "\n" + high)
-        if not forecast.sites:
-            # An empty reply comes back as success (HTTP 204), and was taken
-            # for "no winds" for days in Nov 2026 while no US forecast was
-            # published. It's a failure, and has to be reported as one.
-            raise SourceError("No current winds-aloft forecast is being published.")
-        return forecast

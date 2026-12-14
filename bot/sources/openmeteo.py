@@ -1,31 +1,43 @@
-"""Model winds aloft from Open-Meteo's GFS, standing in for the FB forecast.
+"""Model forecasts from Open-Meteo: winds aloft, the freezing level, and
+soundings and terrain for route profiles.
 
-No FB forecast for the US was published for days in November 2026, which left
-the pass board without ridge winds and flight plans without winds at cruise.
-This builds the same `windsaloft.Forecast` from the GFS instead, for the same
-sites, so everything downstream works unchanged; `Forecast.model` says where it
-came from, and everything that shows these winds says so.
+NOAA retired the FB winds-aloft forecast with the NAM model in November 2026,
+so winds aloft come from here for good. The model is Open-Meteo's NCEP blend
+(MODELS): the HRRR, 3 km and run every hour, for about the first two days
+over the US, then the GFS out to 16 days, and the GFS alone elsewhere. The
+blend is pinned so a change to Open-Meteo's default can't change the source
+unnoticed. NOAA plans to replace the HRRR with the RRFS; when it does, the
+blend moves to RRFS and MODEL should say so. (Open-Meteo has the RRFS on its
+own too, but it ingests only its 6-hourly runs, so for the first two days the
+HRRR is fresher.)
 
-The GFS gives winds on pressure levels. Each level is placed at its standard-
-atmosphere pressure altitude, and the FB altitudes are interpolated between
-them, as a vector, by `windsaloft.interpolate`. Like the FB, levels within
-1,500 ft of the ground are left out (the model reports winds underground too).
+Winds come on pressure levels. Each is placed at its standard-atmosphere
+pressure altitude, and the FB's altitudes are interpolated between them, as a
+vector, by `windsaloft.interpolate`. As in the FB, levels within 1,500 ft of
+the ground are left out (the model reports winds underground too).
 
-Open-Meteo is free for non-commercial use up to 10,000 calls a day; a request
-for many sites and variables counts as several. One request covers every site
-for two days, and is cached for three hours (the GFS runs every six), which
-stays well under it.
+Free use is 600 calls a minute and 10,000 a day, weighted: each location
+costs a call per ten variables. A winds table is 36 variables, so about four
+calls a site, and only the sites or points asked for are fetched (the FB's
+163 sites in one request would be the whole minute's allowance). A sounding
+for the route profile is about seven calls a location, and a terrain point
+one. Forecasts are cached for three hours; terrain never changes and is
+cached for a week.
 
-It also gives the freezing level at a point, hour by hour, for the icing
-card. No official product does that finely: the FB has no temperature below
-9,000 ft near Denver, and G-AIRMET freezing levels are contours 4,000 ft
-apart.
+The freezing level at a point, hour by hour, is for the icing card: no
+official product gives it that finely (G-AIRMET freezing levels are contours
+4,000 ft apart).
 """
 
 from __future__ import annotations
 
+import asyncio
+import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+
+from .. import clock
 
 from ..hazards import fb_sites
 from .http import Http, SourceError
@@ -35,22 +47,29 @@ FT_PER_M = 3.28084
 
 URL = "https://api.open-meteo.com/v1/gfs"
 TTL_MODEL_WINDS = 3 * 3600
-MODEL = "GFS model (Open-Meteo)"
+MODELS = "ncep_gfs_seamless"
+MODEL = "HRRR/GFS models (Open-Meteo)"
+SHORT = "HRRR/GFS model"  # for "(... model)" after a figure
 PRESSURE_LEVELS_HPA = (900, 850, 800, 750, 700, 650, 500, 400, 300, 250, 200, 150)
 FB_LEVELS_FT = (3000, 6000, 9000, 12000, 18000, 24000, 30000, 34000, 39000)
 # The FB leaves out levels within 1,500 ft of the station.
 GROUND_CLEARANCE_FT = 1500
-# Below 5 kt the FB says light and variable (9900).
+# Below 5 kt the FB said light and variable (9900); so does the table.
 LIGHT_KT = 5
-# Hours from now, rounded down to the hour, that each FB forecast's stand-in
-# is valid and for use. They tile the next 24 hours, like the 06, 12 and 24 h
-# FBs do.
-WINDOWS = {"06": (3, 0, 6), "12": (9, 6, 12), "24": (18, 12, 24)}  # valid, use from, use to
+MAX_FORECAST_DAYS = 16
+
+# Soundings: every model level from near sea level to about FL300. Between 1000
+# and 500 hPa they're 1,000-2,500 ft apart.
+SOUNDING_LEVELS_HPA = (1000, 975, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300)
+SOUNDING_VARIABLES = ("temperature", "cloud_cover", "wind_speed", "wind_direction", "geopotential_height")
+ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
+ELEVATION_BATCH = 100  # the API's limit per request
+TTL_TERRAIN = 7 * 24 * 3600
 
 
 @dataclass(frozen=True, slots=True)
 class FreezingLevels:
-    """The GFS 0°C level above sea level, hourly. A level at or below the
+    """The model's 0°C level above sea level, hourly. A level at or below the
     model's ground means it's freezing at the surface."""
 
     hours: list[tuple[datetime, int]]
@@ -65,6 +84,30 @@ class FreezingLevels:
         return best[1]
 
 
+@dataclass(frozen=True, slots=True)
+class ModelLevel:
+    """One model pressure level over a point."""
+
+    hpa: int
+    height_ft: float  # geopotential height above sea level: where the level really is
+    temp_c: float | None
+    cloud_pct: float | None  # Open-Meteo's estimate from the level's humidity
+    wind_dir: float | None
+    wind_kt: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class Sounding:
+    """The model atmosphere over one point at one time, lowest level first.
+    Levels below the ground are left out: the model reports them, but
+    they're extrapolated, not air anyone flies in."""
+
+    time: datetime
+    ground_ft: float  # the terrain height Open-Meteo uses at the point
+    surface_temp_c: float | None  # 2 m above the ground
+    levels: tuple[ModelLevel, ...]
+
+
 def pressure_altitude_ft(hpa: float) -> float:
     return 145366.45 * (1 - (hpa / 1013.25) ** 0.190284)
 
@@ -73,50 +116,59 @@ class OpenMeteo:
     def __init__(self, http: Http) -> None:
         self.http = http
 
-    async def winds_aloft(self, fcst: str, now: datetime) -> Forecast:
-        if fcst not in WINDOWS:
-            raise SourceError(f"No model stand-in for the {fcst} h forecast.")
-        sites = fb_sites()
-        idents = sorted(sites)
+    async def winds_aloft(self, sites: Iterable[str], when: datetime) -> Forecast:
+        """The winds table at the named sites (FB idents, like DEN) for the
+        hour nearest `when`."""
+        known = fb_sites()
+        idents = sorted({s.upper() for s in sites if s and s.upper() in known})
+        if not idents:
+            raise SourceError("There's no winds-aloft site by that name.")
+        hour = _hour(when)
+        entries = await self._wind_levels([known[s] for s in idents], hour, hour)
+        forecast = Forecast(valid=hour, model=MODEL)
+        for ident, entry in zip(idents, entries):
+            levels = _site(entry, _stamp(hour))
+            if levels:
+                forecast.sites[ident] = levels
+        if not forecast.sites:
+            raise SourceError("The model winds don't reach that time yet.")
+        return forecast
+
+    async def winds_at(self, points: list[tuple[float, float]], times: list[datetime]) -> list[dict[int, Wind]]:
+        """The winds table at each point for the hour nearest its time, as
+        for a flight's legs. A point the model doesn't reach comes back empty."""
+        hours = [_hour(t) for t in times]
+        entries = await self._wind_levels(points, min(hours), max(hours))
+        return [_site(entry, _stamp(h)) for entry, h in zip(entries, hours)]
+
+    async def _wind_levels(self, points: list[tuple[float, float]], first: datetime, last: datetime) -> list[dict]:
+        # Whole days from today, rather than the exact hours, so that requests
+        # through the day share a cache entry.
+        today = clock.now().astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        days = max(2, (last - today).days + 1)
+        if days > MAX_FORECAST_DAYS:
+            raise SourceError("The model winds don't reach that far ahead.")
         variables = [
             f"{v}_{p}hPa" for p in PRESSURE_LEVELS_HPA
             for v in ("wind_speed", "wind_direction", "temperature")
         ]
-        data = await self.http.get_json(
-            URL,
-            {
-                "latitude": ",".join(f"{sites[s][0]:.3f}" for s in idents),
-                "longitude": ",".join(f"{sites[s][1]:.3f}" for s in idents),
-                "hourly": ",".join(variables),
-                "wind_speed_unit": "kn",
-                "timezone": "GMT",
-                "forecast_days": 2,
-            },
-            ttl=TTL_MODEL_WINDS,
-        )
+        params = {
+            "latitude": ",".join(f"{lat:.3f}" for lat, _ in points),
+            "longitude": ",".join(f"{lon:.3f}" for _, lon in points),
+            "hourly": ",".join(variables),
+            "models": MODELS,
+            "wind_speed_unit": "kn",
+            "timezone": "GMT",
+            "forecast_days": days,
+        }
+        if first < today:
+            params["past_days"] = 1
+        data = await self.http.get_json(URL, params, ttl=TTL_MODEL_WINDS)
         if isinstance(data, dict):  # one location comes back bare, not in a list
             data = [data]
-        if not isinstance(data, list) or len(data) != len(idents):
-            raise SourceError("The GFS model winds came back incomplete.")
-
-        valid_h, from_h, to_h = WINDOWS[fcst]
-        start = now.replace(minute=0, second=0, microsecond=0)
-        valid = start + timedelta(hours=valid_h)
-        forecast = Forecast(
-            valid=f"{valid:%d%H%M}Z",
-            use_from=f"{start + timedelta(hours=from_h):%H%M}",
-            use_to=f"{start + timedelta(hours=to_h):%H%M}",
-            model=MODEL,
-        )
-        stamp = f"{valid:%Y-%m-%dT%H:00}"
-        for ident, entry in zip(idents, data):
-            levels = _site(entry, stamp)
-            if levels:
-                forecast.sites[ident] = levels
-        if not forecast.sites:
-            raise SourceError("The GFS model winds don't cover the forecast time.")
-        return forecast
-
+        if not isinstance(data, list) or len(data) != len(points):
+            raise SourceError("The model winds came back incomplete.")
+        return data
 
     async def freezing_levels(self, lat: float, lon: float) -> FreezingLevels:
         # Two decimals (about half a mile) so repeat lookups for one airport
@@ -127,6 +179,7 @@ class OpenMeteo:
                 "latitude": f"{lat:.2f}",
                 "longitude": f"{lon:.2f}",
                 "hourly": "freezing_level_height",
+                "models": MODELS,
                 "timezone": "GMT",
                 "forecast_days": 2,
             },
@@ -135,9 +188,99 @@ class OpenMeteo:
         return parse_freezing_levels(data)
 
 
+    async def soundings(
+        self, points: list[tuple[float, float]], start: datetime, end: datetime, *, top_hpa: int = 300,
+    ) -> list[list[Sounding]]:
+        """Hourly soundings from `start` to `end` (UTC, widened to whole
+        hours) at each point, up to the `top_hpa` level. One request for all
+        the points."""
+        levels = [p for p in SOUNDING_LEVELS_HPA if p >= top_hpa]
+        variables = ["temperature_2m"] + [f"{v}_{p}hPa" for p in levels for v in SOUNDING_VARIABLES]
+        first = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        last = end.astimezone(timezone.utc)
+        if last.replace(minute=0, second=0, microsecond=0) != last:
+            last = last.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        data = await self.http.get_json(
+            URL,
+            {
+                # Two decimals, as for the freezing level: the grid is coarser.
+                "latitude": ",".join(f"{lat:.2f}" for lat, _ in points),
+                "longitude": ",".join(f"{lon:.2f}" for _, lon in points),
+                "hourly": ",".join(variables),
+                "models": MODELS,
+                "wind_speed_unit": "kn",
+                "timezone": "GMT",
+                "start_hour": f"{first:%Y-%m-%dT%H:00}",
+                "end_hour": f"{last:%Y-%m-%dT%H:00}",
+            },
+            ttl=TTL_MODEL_WINDS,
+        )
+        if isinstance(data, dict):  # one location comes back bare, not in a list
+            data = [data]
+        if not isinstance(data, list) or len(data) != len(points):
+            raise SourceError("The model soundings came back incomplete.")
+        return [parse_soundings(entry, levels) for entry in data]
+
+    async def elevations(self, points: list[tuple[float, float]]) -> list[float | None]:
+        """Terrain height in feet at each point (Copernicus 90 m DEM)."""
+        batches = [points[i:i + ELEVATION_BATCH] for i in range(0, len(points), ELEVATION_BATCH)]
+        replies = await asyncio.gather(*(
+            self.http.get_json(
+                ELEVATION_URL,
+                {"latitude": ",".join(f"{lat:.4f}" for lat, _ in batch),
+                 "longitude": ",".join(f"{lon:.4f}" for _, lon in batch)},
+                ttl=TTL_TERRAIN,
+            )
+            for batch in batches
+        ))
+        out: list[float | None] = []
+        for batch, reply in zip(batches, replies):
+            values = reply.get("elevation") if isinstance(reply, dict) else None
+            if not isinstance(values, list) or len(values) != len(batch):
+                raise SourceError("The terrain heights came back incomplete.")
+            out += [v * FT_PER_M if _number(v) else None for v in values]
+        return out
+
+
+def parse_soundings(entry, levels=SOUNDING_LEVELS_HPA) -> list[Sounding]:
+    if not isinstance(entry, dict):
+        raise SourceError("The model soundings came back in an unexpected shape.")
+    hourly = entry.get("hourly") or {}
+    ground_ft = (entry.get("elevation") or 0) * FT_PER_M
+    out = []
+    for i, stamp in enumerate(hourly.get("time") or []):
+        try:
+            when = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        found = []
+        for p in levels:
+            height = _at(hourly, f"geopotential_height_{p}hPa", i)
+            if not _number(height) or height * FT_PER_M < ground_ft:
+                continue
+            found.append(ModelLevel(
+                p, height * FT_PER_M,
+                *(v if _number(v) else None for v in (
+                    _at(hourly, f"temperature_{p}hPa", i), _at(hourly, f"cloud_cover_{p}hPa", i),
+                    _at(hourly, f"wind_direction_{p}hPa", i), _at(hourly, f"wind_speed_{p}hPa", i),
+                )),
+            ))
+        surface = _at(hourly, "temperature_2m", i)
+        if found:
+            out.append(Sounding(when, ground_ft, surface if _number(surface) else None,
+                                tuple(sorted(found, key=lambda lv: lv.height_ft))))
+    if not out:
+        raise SourceError("The model gave no soundings there.")
+    return out
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def parse_freezing_levels(data) -> FreezingLevels:
     if not isinstance(data, dict):
-        raise SourceError("The GFS freezing level came back in an unexpected shape.")
+        raise SourceError("The model freezing level came back in an unexpected shape.")
     hourly = data.get("hourly") or {}
     hours = []
     for stamp, metres in zip(hourly.get("time") or [], hourly.get("freezing_level_height") or []):
@@ -149,8 +292,18 @@ def parse_freezing_levels(data) -> FreezingLevels:
             continue
         hours.append((when, round(metres * FT_PER_M)))
     if not hours:
-        raise SourceError("The GFS model gave no freezing level there.")
+        raise SourceError("The model gave no freezing level there.")
     return FreezingLevels(hours, round((data.get("elevation") or 0) * FT_PER_M))
+
+
+def _hour(when: datetime) -> datetime:
+    """The model hour nearest a time, in UTC."""
+    t = when.astimezone(timezone.utc)
+    return t.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1 if t.minute >= 30 else 0)
+
+
+def _stamp(hour: datetime) -> str:
+    return f"{hour:%Y-%m-%dT%H:00}"
 
 
 def _site(entry: dict, stamp: str) -> dict[int, Wind]:

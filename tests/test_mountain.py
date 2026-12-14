@@ -165,15 +165,10 @@ def test_mountain_data_failures_reach_the_brief_warnings():
     ]
 
 
-async def test_no_winds_from_fb_or_model_is_a_reported_failure():
-    import pytest as _pytest
-
+async def test_no_model_winds_is_a_reported_failure():
     from bot import briefing
-    from bot.sources.http import SourceError
 
-    c = clients(windtemp=(204, ""), openmeteo=(503, ""))
-    with _pytest.raises(SourceError, match="winds-aloft"):
-        await c.awc.winds_aloft()
+    c = clients(openmeteo=(503, ""))
     data = await briefing.gather(c.awc, c.nws, title="t", airports=["KBJC"], config=guildcfg.effective(None),
                                  include={"winds_aloft": True}, now=NOW)
     assert data.winds is None and any(p.startswith("Winds aloft:") for p in data.problems)

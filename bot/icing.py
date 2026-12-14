@@ -7,8 +7,8 @@ Each source is named wherever it's shown, because they differ in kind:
   with a base and top, as snapshots every 3 hours out to 12. A base of FZL
   means the freezing level, which varies across the area (`fzl_base` to
   `fzl_top`).
-- The freezing level at the airport, hourly, comes from the GFS model via
-  Open-Meteo, since no official product gives it at a point (see
+- The freezing level at the airport, hourly, comes from the HRRR/GFS models
+  via Open-Meteo, since no official product gives it at a point (see
   sources/openmeteo.py). It's labelled as model data.
 - PIREPs (100 nm, 3 h) and SIGMETs say what's been found and where icing is
   severe; the METAR says if freezing precipitation is falling.

@@ -32,6 +32,7 @@ from . import hazards as hz
 from .sources.awc import Awc, Hazard, Metar, Pirep
 from .sources.http import SourceError
 from .sources.nws import Nws
+from .sources.openmeteo import OpenMeteo
 from .sources.windsaloft import Wind
 from .wx import geo
 
@@ -99,7 +100,7 @@ class MountainBoard:
     density: list[DensityAltitude]
     weathercams_url: str | None
     problems: list[str] = field(default_factory=list)
-    winds_model: str | None = None  # model winds standing in for the FB
+    winds_model: str | None = None  # where the ridge winds came from, when there are any
 
 
 def method(region: dict) -> dict:
@@ -145,8 +146,8 @@ def method(region: dict) -> dict:
         ],
         "data_sources": [
             "METARs from the stations on and either side of each pass (aviationweather.gov)",
-            "Winds and temperatures aloft: the FB forecast (aviationweather.gov), or the GFS model "
-            "(Open-Meteo) when no FB is being published",
+            "Winds and temperatures aloft from the HRRR/GFS models (Open-Meteo); NOAA retired the FB "
+            "winds-aloft forecast in November 2026",
             "G-AIRMETs (aviationweather.gov)",
             "PIREPs (aviationweather.gov)",
             "The NWS Area Forecast Discussion (weather.gov)",
@@ -300,7 +301,8 @@ async def build(awc: Awc, nws: Nws, region: dict, cfg: dict, now: datetime | Non
 
     metars, forecast, gairmets, pireps, discussion = await asyncio.gather(
         _guard(problems, "METARs", awc.metars(stations), {}),
-        _guard(problems, "Winds aloft", awc.winds_aloft(), None),
+        _guard(problems, "Winds aloft",
+               OpenMeteo(awc.http).winds_aloft(region.get("winds_aloft_sites", []), now), None),
         _guard(problems, "G-AIRMETs", awc.gairmets(), []),
         _guard(problems, "PIREPs", awc.pireps(region.get("pirep_center", "KDEN"), region.get("pirep_radius_nm", 120), 3), []),
         _guard(problems, "Forecast discussion", nws.discussion(offices[0]), None) if offices else _none(),

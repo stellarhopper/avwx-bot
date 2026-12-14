@@ -19,16 +19,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from .. import flightwx, hazards, icing, mountain, regions
+from .. import flightwx, hazards, icing, mountain, profile, regions
 from .. import route as route_mod
 from ..fleet import Aircraft, Club, FleetCache
 from ..render import cards, theme
 from ..render import icing as icing_render
 from ..render import mountain as mountain_render
+from ..render import profile as profile_render
 from ..render import winds as winds_render
 from ..sources.awc import Awc
 from ..sources import nws as nws_text
-from ..sources import windsaloft
+from ..sources.openmeteo import OpenMeteo
 from ..sources.http import SourceError
 from ..sources.nws import Nws
 from ..wx import fmt, navlog, perf, runways, wb
@@ -40,6 +41,10 @@ log = logging.getLogger(__name__)
 MAX_ROUTE_POINTS = 20
 MAX_AIRPORTS = 6
 MAX_CARDS_PER_TURN = 2
+# What a member may give as their own cruise speed and fuel flow: wide enough
+# for anything from a Cub to a turboprop, narrow enough to catch a typo.
+MIN_TAS_KT, MAX_TAS_KT = 40, 350
+MIN_GPH, MAX_GPH = 1, 100
 TAKEOFF_SHARE = summary.TAKEOFF_RUNWAY_SHARE
 PLAN_AHEAD = timedelta(days=7)
 STANDARD_ALTIMETER = 29.92
@@ -113,6 +118,16 @@ _POINTS = {
                    "airport or town names (Granby), pass names (Rollins Pass), or coordinates (39.93N 105.68W).",
 }
 
+_PLAN_AIRCRAFT = (
+    "Always pass the tail number when the member has named a club aircraft, including on follow-up plans. "
+    "Speed and fuel flow come from its POH unless the member states their own (tas_kt, fuel_gph); with "
+    "neither, they are generic."
+)
+_PLAN_NO_AIRCRAFT = (
+    "Speed and fuel flow are the ones the member states (tas_kt, fuel_gph), including on follow-up plans. "
+    "Without them the plan uses generic figures and flags them."
+)
+
 DEFINITIONS = [
     _tool(
         "resolve_route",
@@ -125,19 +140,30 @@ DEFINITIONS = [
     _tool(
         "flight_plan",
         "Plan a flight: resolves the route, builds a nav log (courses, wind correction, ground speed, times, "
-        "fuel per flight with the club's reserve) using winds aloft at cruise, and gathers the weather at each "
+        "fuel per flight with the reserve) using winds aloft at cruise, and gathers the weather at each "
         "airport at its arrival time, hazards and NWS alerts along the route, notable PIREPs, and the status "
-        "of any mountain pass crossed. Returns an `attention` list of everything outside normal parameters. "
-        "Always pass the tail number when the member has named a club aircraft, including on follow-up "
-        "plans: without it, speeds and fuel are generic. Refuses while route points are unclear.",
+        "of any mountain pass crossed. Also attaches a route profile chart: a vertical slice along the route "
+        "of cloud, temperature, wind, icing and terrain at the times the aircraft is there (HRRR/GFS model and "
+        "G-AIRMETs), with each stop along the way at cruise in `profile`. Returns an `attention` list of "
+        "everything outside normal parameters. " + _PLAN_AIRCRAFT + " Refuses while route points are unclear.",
         {
             "route": _POINTS,
             "departure_local": _LOCAL,
             "cruise_altitude_ft": {"type": "integer", "description": "Planned cruise altitude, MSL."},
             "tail": _TAIL,
             "power_pct": {"type": "number", "description": "Cruise power setting in percent; default is the aircraft's."},
+            "tas_kt": {"type": "number",
+                       "description": "Cruise true airspeed in knots, as the member states it; it takes the place "
+                                      "of any POH figure. Never estimate or suggest one yourself."},
+            "fuel_gph": {"type": "number",
+                         "description": "Cruise fuel flow in gallons per hour, as the member states it; it takes the "
+                                        "place of any POH figure. Never estimate or suggest one yourself."},
             "stops": {"type": "array", "items": {"type": "string"},
                       "description": "Intermediate route points where the aircraft lands. Others are flown over."},
+            "profile": {"type": "boolean",
+                        "description": "Build and attach the route profile chart (default true). Pass false when "
+                                       "re-planning only to change the aircraft, power, speed or fuel flow, "
+                                       "which leaves the picture as it was."},
         },
         ["route", "departure_local", "cruise_altitude_ft"],
     ),
@@ -238,7 +264,7 @@ DEFINITIONS = [
     _tool(
         "icing",
         "Icing near an airport for the next 12 hours: the official G-AIRMET icing forecast (moderate icing "
-        "areas with base and top, every 3 hours), the freezing level there hour by hour (GFS model data, "
+        "areas with base and top, every 3 hours), the freezing level there hour by hour (HRRR/GFS model data, "
         "say so), icing SIGMETs, icing PIREPs within 100 nm in the last 3 hours, and freezing precipitation "
         "in the METAR. null means the server's first home airport. Say what is forecast and reported; "
         "never judge whether a flight is safe in icing.",
@@ -255,6 +281,41 @@ DEFINITIONS = [
         ["kind", "airports"],
     ),
 ]
+
+# What needs an aircraft profile: tools that work only from a POH's numbers or
+# the manuals, and parameters that name a club aircraft or its power setting.
+# A server without aircraft (see fleet.Fleets) is offered none of them.
+AIRCRAFT_TOOLS = frozenset({"weight_and_balance", "takeoff_landing", "aircraft", "search_manual", "read_manual_pages"})
+AIRCRAFT_PARAMS = ("tail", "power_pct")
+NO_AIRCRAFT = (
+    "This server has no aircraft profiles, so there are no POH numbers to work from: weight and balance, "
+    "takeoff and landing distances and aircraft manuals aren't available here. Say so in a line and point the "
+    "member to their aircraft's POH; don't estimate."
+)
+
+
+def _without_aircraft() -> list[dict]:
+    out = []
+    for t in DEFINITIONS:
+        if t["name"] in AIRCRAFT_TOOLS:
+            continue
+        schema = t["input_schema"]
+        props = {k: v for k, v in schema["properties"].items() if k not in AIRCRAFT_PARAMS}
+        out.append({
+            **t,
+            "description": t["description"].replace(_PLAN_AIRCRAFT, _PLAN_NO_AIRCRAFT),
+            "input_schema": {**schema, "properties": props, "required": [k for k in schema["required"] if k in props]},
+        })
+    return out
+
+
+_DEFINITIONS_WITHOUT_AIRCRAFT = _without_aircraft()
+
+
+def definitions(club: Club) -> list[dict]:
+    """The tools offered on a server: all of them for a club with aircraft,
+    the rest otherwise. A fixed list either way, so the prompt cache holds."""
+    return DEFINITIONS if club.aircraft else _DEFINITIONS_WITHOUT_AIRCRAFT
 
 
 # ----------------------------------------------------------------- inputs
@@ -314,6 +375,8 @@ def _aircraft(ctx: ToolContext, args: dict, *, required: bool = True) -> Aircraf
     if raw is None and not required:
         return None
     club: Club = ctx.fleet.get()
+    if not club.aircraft:
+        raise ToolError("This server has no aircraft profiles. Plan with the TAS and fuel flow the member gives.")
     plane = club.get(str(raw or ""))
     if plane is None:
         tails = ", ".join(club.aircraft) or "none set up yet"
@@ -349,6 +412,8 @@ async def flight_plan(ctx: ToolContext, args: dict) -> dict:
     cruise = _number(args, "cruise_altitude_ft", 500, 25000)
     plane = _aircraft(ctx, args, required=False)
     power = _number(args, "power_pct", 40, 100, required=False)
+    tas = _number(args, "tas_kt", MIN_TAS_KT, MAX_TAS_KT, required=False)
+    gph = _number(args, "fuel_gph", MIN_GPH, MAX_GPH, required=False)
     stop_names = {s.upper() for s in _items(args, "stops", most=MAX_ROUTE_POINTS, required=False)}
 
     resolved = await _resolve(ctx, items)
@@ -359,11 +424,7 @@ async def flight_plan(ctx: ToolContext, args: dict) -> dict:
     stops = {i for i, (r, p) in enumerate(zip(resolved, points))
              if r.text.upper() in stop_names or p.ident.upper() in stop_names}
 
-    if plane:
-        tas, gph, note = plane.cruise_at(cruise, power)
-        performance = flightwx.Performance(tas, gph, plane.taxi_gal, plane.climb_gal_per_1000ft)
-    else:
-        performance, note = flightwx.GENERIC, "no aircraft given: generic 110 kt, 10 gph"
+    performance, note = _performance(plane, cruise, power, tas, gph)
     reserve = ctx.fleet.get().reserve_minutes
     rw = await flightwx.plan(
         ctx.awc, ctx.nws, points, departure=departure, cruise_alt_ft=cruise,
@@ -374,7 +435,63 @@ async def flight_plan(ctx: ToolContext, args: dict) -> dict:
     out["reserve_minutes"] = reserve
     if plane:
         out["aircraft"] = f"{plane.tail}, {plane.type}"
+    if args.get("profile") is not False:
+        await _route_profile(ctx, points, rw, cruise, out)
     return out
+
+
+def _performance(plane: Aircraft | None, cruise: float, power: float | None,
+                 tas: float | None, gph: float | None) -> tuple[flightwx.Performance, str]:
+    """Speed and fuel flow for the nav log, and a note on where each came
+    from. A figure the member gave wins; then the POH; then a generic one,
+    which the attention list flags."""
+    if plane:
+        poh_tas, poh_gph, poh_note = plane.cruise_at(cruise, power)
+        parts = [f"TAS {tas:g} kt as given" if tas is not None else f"TAS {poh_tas:.0f} kt from the POH",
+                 f"{gph:g} gph as given" if gph is not None else f"{poh_gph:.1f} gph from the POH"]
+        if tas is None or gph is None:
+            parts.append(poh_note)
+        return flightwx.Performance(
+            tas if tas is not None else poh_tas, gph if gph is not None else poh_gph,
+            plane.taxi_gal, plane.climb_gal_per_1000ft,
+        ), "; ".join(p for p in parts if p)
+    base = flightwx.GENERIC
+    performance = flightwx.Performance(
+        tas if tas is not None else base.tas_kt, gph if gph is not None else base.burn_gph,
+        base.taxi_gal, base.climb_gal_per_1000ft, generic_tas=tas is None, generic_fuel=gph is None,
+    )
+    parts = [f"TAS {tas:g} kt as given" if tas is not None else f"no aircraft or TAS given: generic {base.tas_kt:g} kt",
+             f"{gph:g} gph as given" if gph is not None else f"generic {base.burn_gph:g} gph",
+             f"generic taxi ({base.taxi_gal:g} gal) and climb ({base.climb_gal_per_1000ft:g} gal per 1,000 ft) fuel"]
+    return performance, "; ".join(parts)
+
+
+async def _route_profile(ctx: ToolContext, points, rw: flightwx.RouteWeather, cruise: float, out: dict) -> None:
+    """Add the route profile to a plan: its attention items, the columns at
+    cruise, and the chart. The plan stands without it, so a failure here,
+    even a bug, costs only the profile."""
+    try:
+        prof = await profile.build(ctx.awc, points, rw.log, cruise_alt_ft=cruise, now=ctx.now())
+    except SourceError as exc:
+        out.setdefault("missing_data", []).append(f"Route profile: {exc}")
+        return
+    except Exception:  # noqa: BLE001
+        log.exception("route profile failed")
+        out.setdefault("missing_data", []).append("Route profile: failed on my side.")
+        return
+    # Every profile line names its source; the blanket model disclaimer is for the card.
+    notes = [line for line in prof.attention(ctx.tz) if "not an official forecast" not in line]
+    if notes:
+        out["attention"] = [a for a in out["attention"] if a != summary.NOTHING] + notes
+    out["profile"] = profile.summary(prof, ctx.tz)
+    if prof.problems:
+        out.setdefault("missing_data", []).extend(f"Route profile: {p}" for p in prof.problems)
+    if len(ctx.attachments) >= MAX_CARDS_PER_TURN:
+        out["profile"]["chart"] = f"not attached: at most {MAX_CARDS_PER_TURN} images per reply"
+        return
+    image = await asyncio.to_thread(profile_render.card, prof, ctx.tz)
+    ctx.attachments.append(Attachment("profile.png", image, profile_render.alt_text(prof, ctx.tz)))
+    out["profile"]["chart"] = "attached under your reply; don't repeat its contents"
 
 
 async def airport_weather(ctx: ToolContext, args: dict) -> dict:
@@ -592,10 +709,9 @@ async def mountain_passes(ctx: ToolContext, args: dict) -> dict:
     if board.wave.level in ("elevated", "high"):
         attention.append(f"Mountain wave risk {board.wave.level}: {'; '.join(board.wave.reasons)}")
     attention += [f"Missing data: {problem}" for problem in board.problems]
-    if board.winds_model:
-        attention.append(windsaloft.disclaimer(board.winds_model))
     return {
         "as_of": summary.when(board.generated, ctx.tz),
+        "winds_source": board.winds_model,
         "attention": attention or ["Nothing outside normal parameters found."],
         "passes": [
             {
@@ -717,16 +833,15 @@ async def attach_card(ctx: ToolContext, args: dict) -> dict:
         image = await asyncio.to_thread(lambda: theme.stack([cards.taf_card(t, tz=tz) for t in tafs]))
         alt = " | ".join(cards.taf_alt(t) for t in tafs)
     elif kind == "winds":
-        forecast = await ctx.awc.winds_aloft()
         stations = await ctx.awc.stations(ids[:1])
         point = stations[ids[0]].position if ids and ids[0] in stations else None
-        site = hazards.nearest_fb_site(point, forecast.sites) if point else None
+        site = hazards.nearest_fb_site(point) if point else None
         if not site:
             raise ToolError("No winds-aloft site near there.")
+        forecast = await OpenMeteo(ctx.awc.http).winds_aloft([site], ctx.now())
         levels = forecast.site(site)
-        use = f"{forecast.use_from}–{forecast.use_to}Z" if forecast.use_from else None
         image = await asyncio.to_thread(
-            lambda: winds_render.winds_card(site, forecast.valid, use, levels, units=units, model=forecast.model)
+            lambda: winds_render.winds_card(site, forecast.valid, levels, units=units, model=forecast.model, tz=tz)
         )
         alt = winds_render.winds_alt(site, levels, forecast.model)
     elif kind == "icing":
@@ -742,8 +857,8 @@ async def attach_card(ctx: ToolContext, args: dict) -> dict:
         alt = mountain_render.board_alt(board)
     ctx.attachments.append(Attachment(f"{kind}.png", image, alt))
     out = {"attached": f"{kind} card", "note": "It will appear under your reply. Don't repeat its contents."}
-    if kind == "winds" and forecast.model:
-        out["attention"] = [windsaloft.disclaimer(forecast.model)]
+    if kind == "winds":
+        out["source"] = forecast.model
     if kind == "icing":
         out["attention"] = report.attention(tz)
     return out
@@ -770,6 +885,9 @@ async def run(ctx: ToolContext, name: str, args) -> tuple[str | list[dict], bool
     handler = HANDLERS.get(name)
     if handler is None:
         return f"There is no tool called {name}.", True
+    # Not offered without aircraft, but checked here too: the list isn't a guard.
+    if name in AIRCRAFT_TOOLS and not ctx.fleet.get().aircraft:
+        return NO_AIRCRAFT, True
     if not isinstance(args, dict):
         return "Tool input must be an object.", True
     try:

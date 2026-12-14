@@ -22,6 +22,7 @@ from ..render import brief as brief_render
 from ..render import icing as icing_render
 from ..render import winds as winds_render
 from ..sources import nws
+from ..sources.openmeteo import OpenMeteo
 from ..sources.http import SourceError
 from ..wx import fmt
 from .chat import split_message
@@ -272,10 +273,8 @@ class Briefs(commands.Cog):
     async def winds(self, interaction: discord.Interaction, where: str | None = None) -> None:
         ctx = context.guild_context(self.bot.store, interaction.guild_id)
         await interaction.response.defer(thinking=True)
-        forecast = await self.bot.awc.winds_aloft()
-        site = None
         typed = (where or "").strip().upper()
-        if typed and forecast.site(typed) and len(typed) == 3:
+        if len(typed) == 3 and typed in hazards.fb_sites():
             site = typed
         else:
             try:
@@ -289,18 +288,19 @@ class Briefs(commands.Cog):
             if ids[0] not in stations:
                 await interaction.followup.send(f"I don't know where {ids[0]} is.", ephemeral=True)
                 return
-            site = hazards.nearest_fb_site(stations[ids[0]].position, forecast.sites)
-        levels = forecast.site(site) if site else {}
+            site = hazards.nearest_fb_site(stations[ids[0]].position)
+        forecast = await OpenMeteo(self.bot.awc.http).winds_aloft([site], clock.now()) if site else None
+        levels = forecast.site(site) if forecast else {}
         if not levels:
-            await interaction.followup.send("No winds-aloft forecast for there (they cover the US only).", ephemeral=True)
+            await interaction.followup.send("No winds aloft for there (the sites cover the US only).", ephemeral=True)
             return
-        use = f"{forecast.use_from}–{forecast.use_to}Z" if forecast.use_from else None
         image = await asyncio.to_thread(
-            lambda: winds_render.winds_card(site, forecast.valid, use, levels, units=ctx.units, model=forecast.model)
+            lambda: winds_render.winds_card(site, forecast.valid, levels, units=ctx.units, model=forecast.model,
+                                            tz=ctx.tz)
         )
-        source = f" ({forecast.model}: no FB forecast is being published)" if forecast.model else ""
         await interaction.followup.send(
-            f"Winds aloft for **{site}**, valid {forecast.valid}{source}.",
+            f"Winds aloft for **{site}**, {forecast.valid.astimezone(ctx.tz):%a %H:%M %Z} "
+            f"({forecast.valid_text}), from the {forecast.model}.",
             file=png_file(image, "winds.png", winds_render.winds_alt(site, levels, forecast.model)),
         )
 

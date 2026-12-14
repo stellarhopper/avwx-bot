@@ -26,7 +26,7 @@ class FixtureHttp(Http):
         self.requests.append((url, params))
         params = params or {}
         if "open-meteo" in url:
-            product = "openmeteo"
+            product = "elevation" if url.endswith("/elevation") else "openmeteo"
         else:
             product = url.rsplit("/", 1)[-1] if "aviationweather" in url else _nws_product(url)
         if product in self.overrides:
@@ -69,10 +69,11 @@ class FixtureHttp(Http):
             ])
         if product == "cwa":
             return 204, ""
-        if product == "windtemp":
-            name = "windtemp_high.txt" if params.get("level") == "high" else "windtemp_all.txt"
-            return 200, fixture_text(name)
+        if product == "elevation":
+            return 200, json.dumps(terrain(params))
         if product == "openmeteo":
+            if "cloud_cover_" in params.get("hourly", ""):
+                return 200, json.dumps(soundings(params))
             if params.get("hourly") == "freezing_level_height":
                 return 200, fixture_text("openmeteo_fzlvl.json")
             return 200, json.dumps(model_winds(params))
@@ -112,6 +113,27 @@ def model_winds(params: dict) -> list[dict]:
         min(captured, key=lambda e: (e["latitude"] - lat) ** 2 + (e["longitude"] - lon) ** 2)
         for lat, lon in zip(lats, lons)
     ]
+
+
+def _nearest(rows, lat, lon, key):
+    return min(rows, key=lambda r: (key(r)[0] - lat) ** 2 + (key(r)[1] - lon) ** 2)
+
+
+def soundings(params: dict) -> list[dict]:
+    """GFS soundings along KLAX-KDEN-KCOS (fixtures/profile/README.md): each
+    requested point gets the nearest captured one."""
+    captured = fixture_json("profile/openmeteo_levels.json")
+    lats = [float(v) for v in params["latitude"].split(",")]
+    lons = [float(v) for v in params["longitude"].split(",")]
+    return [_nearest(captured, lat, lon, lambda e: (e["latitude"], e["longitude"])) for lat, lon in zip(lats, lons)]
+
+
+def terrain(params: dict) -> dict:
+    """Terrain heights along the same lines, nearest captured sample."""
+    rows = fixture_json("profile/elevation.json")
+    lats = [float(v) for v in params["latitude"].split(",")]
+    lons = [float(v) for v in params["longitude"].split(",")]
+    return {"elevation": [_nearest(rows, lat, lon, lambda r: (r[0], r[1]))[2] for lat, lon in zip(lats, lons)]}
 
 
 def _nws_product(url: str) -> str:

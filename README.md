@@ -6,16 +6,24 @@ alerts when severe weather is about to arrive. Mountain-flying information
 (pass conditions, ridge-level winds, wave risk, density altitude) is built in
 for the Colorado Front Range.
 
-All data comes from free government sources, [aviationweather.gov] and
-[api.weather.gov], so there are no API keys. METARs and TAFs work worldwide.
-Hazards, alerts and the mountain features cover the US.
+Observations, forecasts and hazards come from free government sources,
+[aviationweather.gov] and [api.weather.gov], so there are no API keys. METARs
+and TAFs work worldwide. Hazards, alerts and the mountain features cover the
+US.
 
-When no FB winds-aloft forecast is being published, winds aloft come from the
-GFS model through [Open-Meteo] (free for non-commercial use, CC BY 4.0) at the
-same sites and levels, and every card, brief and chat answer that uses them
-says so. The freezing level on the icing chart comes from the same GFS
-source, because no official product gives it hour by hour at an airport. It's
-labelled as model data wherever it appears.
+Model data comes from NOAA's models through [Open-Meteo] (free for
+non-commercial use, CC BY 4.0). That's the HRRR for about the first two days
+over the US, then the GFS. NOAA retired the FB winds-aloft forecast along
+with the NAM model in November 2026, so winds aloft now come from these
+models, at the FB's old sites and altitudes. The model data covers:
+
+- winds aloft
+- the freezing level on the icing chart, which no official product gives
+  hour by hour at an airport
+- the clouds, temperatures and winds on a planned flight's route profile
+
+All of it is labelled as model data wherever it appears. The terrain under a
+route profile comes from Open-Meteo's elevation API.
 
 > Not an official weather briefing. Use it for situational awareness, and get a
 > proper briefing before you fly.
@@ -31,8 +39,8 @@ labelled as model data wherever it appears.
 | `/metar [airports]` | Current observation cards, with the raw text |
 | `/taf [airports]` | Forecasts with a flight-category timeline. Airports without a TAF are skipped |
 | `/brief [airports]` | Dashboard: conditions, TAF strips, AIRMETs and SIGMETs, NWS warnings, winds aloft, PIREPs, forecast discussion |
-| `/winds [where]` | Winds and temperatures aloft for an airport's nearest forecast site, or a site such as `DEN` |
-| `/icing [airport]` | Icing for the next 12 h on one altitude-against-time chart: the G-AIRMET icing forecast, the freezing level (GFS model), cloud bases from the METAR and TAF, pilot-reported cloud tops, and icing SIGMETs and PIREPs. It points out cloud above the freezing level |
+| `/winds [where]` | Winds and temperatures aloft (model) for an airport's nearest winds-aloft site, or a site such as `DEN` |
+| `/icing [airport]` | Icing for the next 12 h on one altitude-against-time chart: the G-AIRMET icing forecast, the freezing level (HRRR/GFS model), cloud bases from the METAR and TAF, pilot-reported cloud tops, and icing SIGMETs and PIREPs. It points out cloud above the freezing level |
 | `/pirep [airport] [radius] [hours]` | Recent pilot reports, with moderate-or-worse turbulence, icing and mountain wave listed first |
 | `/discussion [where] [section]` | The latest NWS forecast discussion from the office covering a place: the aviation section, or all of it |
 | `/alerts` | Severe weather affecting the server's area right now |
@@ -177,6 +185,19 @@ Claude only works out what's being asked and calls the bot's tools:
 - **Plan:** a nav log (courses, wind correction, ground speed, times, fuel per
   flight with the club's reserve), weather at each airport at its arrival time,
   hazards and alerts along the route, notable PIREPs, and any pass crossed.
+  Speed and fuel flow come from the club aircraft's POH, or from a TAS and
+  fuel flow the member states (which also override the POH). A figure from
+  neither is a generic one, and the reply says so.
+- **Route profile,** attached to each plan: a vertical slice of the atmosphere
+  along the route, with a column for each point the aircraft will be over at
+  the time it'll be there. Columns are hourly on a long flight, closer on a
+  short one, and one is added at each landing. Each column shows cloud cover
+  on every model level, the 0, −10 and −20 °C lines, wind barbs and
+  temperatures, and the G-AIRMET icing forecast for that place and time.
+  Terrain along the direct line is drawn underneath, with the cruise altitude
+  over it. A table gives each column at cruise. The weather is HRRR/GFS model
+  data and is labelled as such. The terrain is sampled along the line, so it isn't
+  obstacle clearance.
 - **Weight and balance**, and **takeoff and landing distances** from the POH
   tables in the aircraft's profile. Past the edge of a table, the result is
   marked as a lower bound rather than extrapolated.
@@ -199,19 +220,30 @@ and no way to post anywhere, so injected text has nothing to reach.
    so only you can add it to servers.
 3. In the configurator, switch **Chat with Claude** on and pick the channels.
    Daily caps per member and per server are there too.
-4. Add the aircraft (below). `/avwx chat-status` shows what loaded.
+4. For a club, add its aircraft (below). `/avwx chat-status` shows what loaded.
+
+**A server without aircraft** (not a club, or a club that hasn't set any up)
+still gets the chat. Flight plans, the route profile, weather, winds, icing,
+passes and cards all work. Times and fuel come from the TAS and fuel flow a
+member gives, and are flagged as generic when they don't give them. Nothing
+that needs a POH's numbers is offered: no weight and balance, no takeoff and
+landing distances, and no manuals. Asked for one, the bot says it can't and
+points to the POH.
 
 ### Aircraft profiles
 
-Each aircraft is a directory under `CLUB_DIR` (on the Pi,
-`/var/lib/avwx-bot/club`), outside the checkout because deployment resets it:
+Each server's club is a directory named for the server's ID under `CLUB_DIR`
+(on the Pi, `/var/lib/avwx-bot/club`). It's outside the checkout because
+deployment resets the checkout. A server's aircraft are only ever used on
+that server:
 
 ```
 club/
-  club.toml                    name, reserve_minutes, rules
-  aircraft/N648F/
-    aircraft.toml              the profile
-    manuals/poh.pdf, ...       POH, supplements, avionics guides
+  123456789012345678/            the server ID (Developer Mode: right-click the server, Copy Server ID)
+    club.toml                    name, reserve_minutes, rules
+    aircraft/N648F/
+      aircraft.toml              the profile
+      manuals/poh.pdf, ...       POH, supplements, avionics guides
 ```
 
 `aircraft.toml` holds the empty weight and arm, weight limits, loading
@@ -283,13 +315,14 @@ restart, and a failure rolls back. See [`deploy/README.md`](deploy/README.md).
 
 | Path | What's there |
 | --- | --- |
-| `bot/sources/` | API clients: `awc.py` (aviationweather.gov), `nws.py` (api.weather.gov), `openmeteo.py` (model winds when there's no FB, and the freezing level), the winds-aloft parser, and a shared HTTP cache |
+| `bot/sources/` | API clients: `awc.py` (aviationweather.gov), `nws.py` (api.weather.gov), `openmeteo.py` (HRRR/GFS model winds aloft, the freezing level, soundings and terrain for route profiles), the winds-aloft table and its interpolation, and a shared HTTP cache |
 | `bot/wx/` | Flight category, density altitude, geometry and formatting. No network |
 | `bot/render/` | Pillow cards. Each returns PNG bytes |
 | `bot/cogs/` | The slash commands and background loops |
 | `bot/guildcfg.py` | Config validation, defaults, diffs and the link format |
 | `bot/route.py`, `bot/flightwx.py` | Route resolution, and the weather for a planned flight |
 | `bot/icing.py` | The icing picture at an airport: G-AIRMET icing, the freezing level, SIGMETs and PIREPs, and what to notice |
+| `bot/profile.py` | A planned flight's route profile: where the aircraft is when, the model sounding and G-AIRMET icing there, the terrain under the line, and what to notice |
 | `bot/fleet.py` | Loading the club's aircraft profiles |
 | `bot/chat/` | The club chat: system prompt, tools, and the conversation loop |
 | `schema/` | The config schema, shared by the bot and the site |

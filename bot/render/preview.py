@@ -16,14 +16,15 @@ from pathlib import Path
 from ..config import ROOT
 import asyncio
 
-from .. import alerting, briefing, guildcfg, hazards, icing, mountain, regions
-from ..sources import awc, nws, openmeteo, windsaloft
+from .. import alerting, briefing, guildcfg, hazards, icing, mountain, profile, regions, route
+from ..sources import awc, nws, openmeteo
 from ..sources.http import Http
 from ..sources.awc import Metar, Taf
-from ..wx import fmt, runways
+from ..wx import fmt, navlog, runways
 from . import alert, brief, cards, theme, winds
 from . import icing as icing_render
 from . import mountain as mountain_render
+from . import profile as profile_render
 
 FIXTURES = ROOT / "tests" / "fixtures"
 NOW = datetime(2026, 10, 24, 6, 40, tzinfo=timezone.utc)
@@ -71,8 +72,14 @@ def render_all(out: Path) -> list[Path]:
         metars=load("icing/metar.json"), tafs=load("icing/taf.json"), stations=load("icing/stationinfo.json"),
     )
     save("icing.png", icing_render.card(stl, fmt.zone("America/Chicago")))
+    # Route profiles from fixtures/profile: KLAX to KDEN overnight, through
+    # an icing G-AIRMET, and a short morning hop with 10-minute columns.
+    save("profile.png", profile_render.card(
+        sample_profile(["KLAX", "KDEN"], datetime(2026, 12, 14, 8, tzinfo=timezone.utc), 11500, tas=140), TZ))
+    save("profile_short.png", profile_render.card(
+        sample_profile(["KDEN", "KCOS"], datetime(2026, 12, 14, 15, tzinfo=timezone.utc), 9500), TZ))
     w = sample_brief().winds
-    save("winds.png", winds.winds_card(w.site, w.valid, w.use, w.levels, units=fmt.Units()))
+    save("winds.png", winds.winds_card(w.site, w.valid, w.levels, units=fmt.Units(), model=w.model, tz=TZ))
     floods = [nws.Alert.from_feature(f) for f in load("nws_alerts_co.json")["features"]]
     [flood, *_] = alerting.nws_candidates(floods, ["Flood Warning"], NOW)
     metar = Metar.from_api({**load("metar.json")[3], "wxString": "+TSRA", "wgst": 44})
@@ -93,11 +100,25 @@ class FixtureHttp(Http):
             ids = set((params or {}).get("ids", "").split(","))
             reports = {d["icaoId"]: d for d in load("metar_mountain.json") + load("metar.json")}
             return 200, json.dumps([d for k, d in reports.items() if k in ids])
-        if product == "windtemp":
-            name = "windtemp_high.txt" if params.get("level") == "high" else "windtemp_all.txt"
-            return 200, (FIXTURES / name).read_text()
+        if product == "gairmet" and "fore" in (params or {}):
+            return 200, (FIXTURES / "profile" / f"gairmet_ice_f{params['fore']}.json").read_text()
         if product in ("gairmet", "pirep"):
             return 200, (FIXTURES / f"{product}.json").read_text()
+        if "open-meteo" in url:
+            # Nearest captured point to each asked for.
+            lats = [float(v) for v in params["latitude"].split(",")]
+            lons = [float(v) for v in params["longitude"].split(",")]
+            if url.endswith("/elevation"):
+                rows = load("profile/elevation.json")
+                return 200, json.dumps({"elevation": [
+                    min(rows, key=lambda r: (r[0] - a) ** 2 + (r[1] - b) ** 2)[2] for a, b in zip(lats, lons)]})
+            # Soundings for the route profiles; otherwise the winds-aloft
+            # capture for the 24 Oct fixtures.
+            hourly = params.get("hourly", "")
+            entries = load("profile/openmeteo_levels.json" if "cloud_cover_" in hourly else "openmeteo_gfs.json")
+            return 200, json.dumps([
+                min(entries, key=lambda e: (e["latitude"] - a) ** 2 + (e["longitude"] - b) ** 2)
+                for a, b in zip(lats, lons)])
         if "/products/types/AFD" in url:
             return 200, json.dumps({"@graph": [{"id": "afd"}]})
         if "/products/" in url:
@@ -113,6 +134,15 @@ def sample_board() -> mountain.MountainBoard:
 
 
 ICING_NOW = datetime(2026, 12, 14, 4, 53, 55, tzinfo=timezone.utc)
+PROFILE_NOW = datetime(2026, 12, 14, 6, 7, tzinfo=timezone.utc)
+
+
+def sample_profile(idents, departure, cruise, *, tas=110) -> profile.RouteProfile:
+    points = [route.airport_by_ident(i) for i in idents]
+    log = navlog.build([navlog.Waypoint(p.ident, p.lat, p.lon, p.elevation_ft) for p in points],
+                       departure=departure, tas_kt=tas, burn_gph=12, cruise_alt_ft=cruise,
+                       winds=[None] * (len(points) - 1))
+    return asyncio.run(profile.build(awc.Awc(FixtureHttp()), points, log, cruise_alt_ft=cruise, now=PROFILE_NOW))
 
 
 def sample_icing(ident, now, *, gairmets, pireps, freezing, metars, stations, tafs=()) -> icing.IcingReport:
@@ -146,7 +176,8 @@ def sample_brief() -> briefing.BriefData:
     area = [awc._sigmet(d) for d in load("airsigmet.json")] + [
         awc._gairmet(d) for d in load("gairmet.json") if d["geometryType"] == "AREA"
     ]
-    fb = windsaloft.parse((FIXTURES / "windtemp_all.txt").read_text() + (FIXTURES / "windtemp_high.txt").read_text())
+    den = next(e for e in load("openmeteo_gfs.json") if abs(e["latitude"] - 39.8) < 0.2)
+    valid = datetime(2026, 10, 24, 9, tzinfo=timezone.utc)
     alerts = [nws.Alert.from_feature(f) for f in load("nws_alerts_co.json")["features"]]
     afd = nws.Discussion("BOU", datetime(2026, 10, 24, 5, 30, tzinfo=timezone.utc), load("afd_bou.json")["productText"])
     return briefing.BriefData(
@@ -159,7 +190,7 @@ def sample_brief() -> briefing.BriefData:
         hazards=hazards.near(area, points, 150, NOW, hours=6),
         alerts=[a for a in alerts if hazards.alert_near(a, points, 150)][:3],
         pireps=[awc.Pirep.from_api(d) for d in load("pirep.json")],
-        winds=briefing.WindsAloft("DEN", fb.valid, f"{fb.use_from}–{fb.use_to}Z", fb.site("DEN")),
+        winds=briefing.WindsAloft("DEN", valid, openmeteo._site(den, f"{valid:%Y-%m-%dT%H:00}"), openmeteo.MODEL),
         afd=briefing.Afd("BOU", afd.issued, afd.aviation),
     )
 

@@ -3,8 +3,9 @@
 
 **This costs money** (roughly $0.05–0.50 a scenario), so it never runs in the
 test suite and asks before it starts. It needs ANTHROPIC_API_KEY in the
-environment or .env. Aircraft come from CLUB_DIR if set, else the test club in
-tests/fixtures/club (N9999X, with made-up numbers).
+environment or .env. Aircraft come from the first CHAT_GUILD_IDS server's club
+under CLUB_DIR if it has one, else the test club in tests/fixtures/club
+(N9999X, with made-up numbers).
 
     .venv/bin/python scripts/chat_smoke.py            # every scenario
     .venv/bin/python scripts/chat_smoke.py route      # just one
@@ -62,7 +63,9 @@ async def run(names: list[str]) -> None:
         raise SystemExit("ANTHROPIC_API_KEY isn't set (environment or .env).")
     import anthropic
 
-    club_dir = config.club_dir if config.club_dir.is_dir() else ROOT / "tests" / "fixtures" / "club"
+    first = min(config.chat_guild_ids, default=None)
+    own = config.club_dir / str(first) if first is not None else None
+    club_dir = own if own is not None and own.is_dir() else ROOT / "tests" / "fixtures" / "club"
     fleet = FleetCache(club_dir)
     tails = list(fleet.get().aircraft)
     if not tails:

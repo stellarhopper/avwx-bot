@@ -72,8 +72,9 @@ def database_path() -> Path:
 
 
 def club_path() -> Path:
-    """CLUB_DIR if set; else beside the database in systemd's state directory;
-    else data/club in the checkout. Same reasoning as database_path: on the Pi
+    """Where each server's club directory goes (see fleet.py): CLUB_DIR if
+    set; else beside the database in systemd's state directory; else data/club
+    in the checkout. Same reasoning as database_path: on the Pi
     the club's files must not live in the checkout that deployment resets."""
     raw = os.environ.get("CLUB_DIR", "").strip()
     if raw:

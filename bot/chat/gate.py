@@ -36,8 +36,8 @@ RECENT = 8  # conversation entries shown for context
 CLIP = 500  # characters kept of each
 
 SYSTEM = """\
-You screen messages in a Discord thread where a flying club talks with an aviation assistant. \
-The assistant answers questions about flight planning, weather, the club's aircraft, regulations \
+You screen messages in a Discord thread where pilots, often a flying club, talk with an aviation \
+assistant. The assistant answers questions about flight planning, weather, aircraft, regulations \
 and club operations. Members also talk among themselves in the same thread.
 
 Decide whether the assistant should reply to the latest message(s).

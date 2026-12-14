@@ -136,7 +136,7 @@ def _why(exc: Exception) -> str:
     """What to tell members. Never includes the key or the raw error."""
     text = str(exc)
     if "credit balance" in text:
-        return "The club's Anthropic account is out of credit, so I can't answer until an admin tops it up."
+        return "The bot's Anthropic account is out of credit, so I can't answer until an admin tops it up."
     if isinstance(exc, anthropic.AuthenticationError):
         return "My Anthropic API key was rejected. An admin needs to check it."
     if isinstance(exc, anthropic.RateLimitError):
@@ -193,7 +193,9 @@ class Conversation:
         earlier: list[MemberMessage] | None = None,
         replied_to: list[MemberMessage] | None = None,
     ) -> Reply:
-        system = prompt.system(ctx.fleet.get())
+        club = ctx.fleet.get()
+        system = prompt.system(club)
+        definitions = tools.definitions(club)
         history = self.store.chat_messages(self.guild_id, self.thread_id)
         text = wrap(members, ctx.tz, context, earlier, replied_to)
         user = {"role": "user", "content": [{"type": "text", "text": text}]}
@@ -216,7 +218,7 @@ class Conversation:
                     model=MODEL,
                     max_tokens=MAX_TOKENS,
                     system=system,
-                    tools=tools.DEFINITIONS,
+                    tools=definitions,
                     tool_choice={"type": "none"} if last_round else {"type": "auto"},
                     messages=messages,
                     thinking={"type": "adaptive"},

@@ -82,3 +82,19 @@ def test_the_cache_reloads_when_a_profile_changes(tmp_path):
 def test_no_club_directory_is_an_empty_club(tmp_path):
     club = fleet.FleetCache(tmp_path / "nope").get()
     assert club.aircraft == {} and club.problems == []
+
+
+def test_each_server_has_its_own_club(tmp_path):
+    from bot.fleet import Fleets
+
+    shutil.copytree(CLUB, tmp_path / "111")
+    fleets = Fleets(tmp_path)
+    assert set(fleets.get(111).get().aircraft) == {"N9999X"}
+    # Another server sees none of them: no club directory, no aircraft.
+    other = fleets.get(222).get()
+    assert other.aircraft == {} and other.name == "" and other.reserve_minutes == 30
+    assert fleets.get(111) is fleets.get(111) and not fleets.unclaimed()
+
+    # Files left at the top, from before clubs were per server, belong to nobody.
+    shutil.copytree(CLUB / "aircraft", tmp_path / "aircraft")
+    assert fleets.unclaimed() and fleets.get(222).get().aircraft == {}

@@ -38,7 +38,8 @@ async def test_mountain_plan_attention_and_fuel():
     assert [f["to"] for f in out["flights"]] == ["KGNB", "KSBS", "KBJC"]
     assert out["reserve_minutes"] == 45 and out["flights"][0]["fuel_gal"]["reserve"] == 7.9
     text = " | ".join(out["attention"])
-    assert "Rollins Pass: marginal" in text and "Mountain wave risk elevated" in text
+    assert "Mountain wave risk elevated" in text
+    assert [p["pass"] for p in out["passes"]] == ["Rollins Pass", "Rabbit Ears Pass"]
     assert "less than 2,000 ft above Rollins Pass" in text
     assert out["departure"] == "Sat 00:45 MDT (24 0645Z)"
 
@@ -63,6 +64,10 @@ async def test_inputs_are_checked_again():
         ("flight_plan", {"route": ["KBJC", "KGNB"], "departure_local": "tomorrow", "cruise_altitude_ft": 9500}, "look like"),
         ("flight_plan", {"route": ["KBJC", "KGNB"], "departure_local": "2027-01-01 08:00", "cruise_altitude_ft": 9500}, "7 days"),
         ("resolve_route", {"points": ["KBJC", "http://evil.example/x?y=1"]}, "isn't a place"),
+        ("flight_plan", {"route": ["KBJC", "KGNB"], "departure_local": "2026-10-24 00:45",
+                         "cruise_altitude_ft": 9500, "tas_kt": 1100}, "tas_kt"),
+        ("flight_plan", {"route": ["KBJC", "KGNB"], "departure_local": "2026-10-24 00:45",
+                         "cruise_altitude_ft": 9500, "fuel_gph": 0}, "fuel_gph"),
         ("aircraft", {"tail": "N1"}, "Club aircraft: N9999X"),
         ("read_manual_pages", {"tail": "N9999X", "manual": "poh", "first_page": 1, "last_page": 9}, "At most"),
         ("read_manual_pages", {"tail": "N9999X", "manual": "../../etc", "first_page": 1, "last_page": 1}, "No manual"),
@@ -164,3 +169,84 @@ def test_the_method_follows_the_thresholds(monkeypatch):
     statuses = {s["status"]: s["conditions"] for s in mountain.method(regions.get("co_front_range"))["statuses"]}
     assert "30 kt or more at pass level" in statuses["adverse"]
     assert "15–29 kt at pass level" in statuses["marginal"]
+
+
+async def test_a_stated_tas_and_fuel_flow_replace_the_poh_or_generic_figures():
+    base = {"route": ["KBJC", "KGNB"], "departure_local": "2026-10-24 00:45", "cruise_altitude_ft": 13500,
+            "stops": None, "power_pct": None, "profile": False}
+
+    # No aircraft: the member's TAS sets the times; fuel is still generic, and says so.
+    out, err = await call("flight_plan", {**base, "tail": None, "tas_kt": 140, "fuel_gph": None})
+    assert not err and out["performance"]["tas_kt"] == 140 and out["performance"]["gph"] == 10
+    assert any("No aircraft or fuel flow given: fuel uses a generic 10 gph" in a for a in out["attention"])
+    assert not any("No aircraft or TAS" in a for a in out["attention"])
+    generic, _ = await call("flight_plan", {**base, "tail": None, "tas_kt": None, "fuel_gph": None})
+    assert out["total"]["flying_minutes"] < generic["total"]["flying_minutes"]
+    assert any("No aircraft or TAS given" in a for a in generic["attention"])
+
+    # Both given: nothing generic is flagged, but the note owns up to generic taxi and climb fuel.
+    out, err = await call("flight_plan", {**base, "tail": None, "tas_kt": 140, "fuel_gph": 12.5})
+    assert not err and out["performance"]["gph"] == 12.5 and not out["performance"]["assumed"]
+    assert not any("generic" in a for a in out["attention"])
+    assert "generic taxi" in out["performance"]["basis"]
+
+    # With a club aircraft: the stated TAS wins, and the fuel flow is still the POH's.
+    poh, _ = await call("flight_plan", {**base, "tail": "N9999X", "tas_kt": None, "fuel_gph": None})
+    out, err = await call("flight_plan", {**base, "tail": "N9999X", "tas_kt": 100, "fuel_gph": None})
+    assert not err and out["performance"]["tas_kt"] == 100 and out["performance"]["gph"] == poh["performance"]["gph"]
+    assert "TAS 100 kt as given" in out["performance"]["basis"] and "gph from the POH" in out["performance"]["basis"]
+    assert not out["performance"]["assumed"]
+
+
+def ctx_without_aircraft(tmp_path) -> tools.ToolContext:
+    c = clients()
+    cfg = guildcfg.effective({"schema_version": 1, "timezone": "America/Denver"})
+    return tools.ToolContext(c.awc, c.nws, FleetCache(tmp_path / "none"), cfg, lambda: FIXTURE_TIME)
+
+
+def test_a_server_without_aircraft_is_offered_no_poh_tools(tmp_path):
+    from bot.chat import prompt
+
+    club = FleetCache(tmp_path / "none").get()
+    offered = tools.definitions(club)
+    names = {t["name"] for t in offered}
+    assert not names & tools.AIRCRAFT_TOOLS and {"flight_plan", "airport_weather", "icing"} <= names
+    for t in offered:
+        schema = t["input_schema"]
+        assert set(schema["required"]) == set(schema["properties"]), t["name"]
+        assert not set(schema["properties"]) & set(tools.AIRCRAFT_PARAMS), t["name"]
+        assert "tail number" not in t["description"], t["name"]
+    plan = next(t for t in offered if t["name"] == "flight_plan")["input_schema"]["properties"]
+    assert {"tas_kt", "fuel_gph"} <= set(plan)
+    # A club with aircraft keeps the full list, unchanged.
+    assert tools.definitions(FleetCache(CLUB).get()) is tools.DEFINITIONS
+
+    system = prompt.system(club)
+    assert system[0]["text"] == prompt.ROLE_NO_AIRCRAFT and "## This server" in system[1]["text"]
+    assert "weight and balance" in prompt.ROLE_NO_AIRCRAFT and "tail number" not in prompt.ROLE_NO_AIRCRAFT
+    assert prompt.system(FleetCache(CLUB).get())[0]["text"] == prompt.ROLE
+
+
+async def test_without_aircraft_poh_tools_refuse_and_plans_still_work(tmp_path):
+    c = ctx_without_aircraft(tmp_path)
+    # Called anyway (they aren't offered): refused in code.
+    for name, args in [
+        ("weight_and_balance", {"tail": "N9999X", "fuel_gal": 40, "burn_gal": 10, "loads": []}),
+        ("takeoff_landing", {"tail": "N9999X", "airport": "KGNB", "weight_lb": 2400}),
+        ("aircraft", {"tail": "N9999X"}),
+        ("search_manual", {"tail": "N9999X", "query": "flaps"}),
+    ]:
+        out, err = await call(name, args, c)
+        assert err and "no aircraft profiles" in out, name
+    out, err = await call("flight_plan", {"route": ["KBJC", "KGNB"], "departure_local": "2026-10-24 00:45",
+                                          "cruise_altitude_ft": 13500, "tail": "N9999X"}, c)
+    assert err and "no aircraft profiles" in out
+
+    # The plan itself, with the member's numbers.
+    out, err = await call("flight_plan", {"route": ["KBJC", "KGNB"], "departure_local": "2026-10-24 00:45",
+                                          "cruise_altitude_ft": 13500, "tas_kt": 120, "fuel_gph": 9,
+                                          "stops": None, "profile": False}, c)
+    assert not err and out["performance"] == {"tas_kt": 120, "gph": 9, "assumed": False,
+                                              "basis": out["performance"]["basis"]}
+    assert "aircraft" not in out and out["reserve_minutes"] == 30
+    assert out["flights"][0]["to"] == "KGNB" and out["winds_aloft"][0]["wind"]

@@ -25,7 +25,8 @@ def setup(*script, enabled=True, allowed=True, channels=None, cfg_extra=None):
     c = clients()
     fake = FakeClaude(*script)
     bot = types.SimpleNamespace(
-        store=store, awc=c.awc, nws=c.nws, fleet=FleetCache(CLUB), claude=fake,
+        store=store, awc=c.awc, nws=c.nws, claude=fake,
+        fleets=types.SimpleNamespace(get=lambda gid: FleetCache(CLUB if gid == GUILD else Path("/nonexistent"))),
         config=types.SimpleNamespace(chat_guild_ids=frozenset({GUILD} if allowed else ()), chat_effort="medium"),
         user=types.SimpleNamespace(id=BOT_USER, name="avwx-bot", display_name="avwx-bot"),
     )

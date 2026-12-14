@@ -265,7 +265,7 @@ class Chat(commands.Cog):
         chat = cfg["chat"]
         spent = self.bot.store.chat_usage(guild_id, day)
         if spent.cost_usd >= float(chat["daily_usd_cap"]):
-            return "The club has used today's chat budget, so I'll be back tomorrow. (An admin can raise the cap.)"
+            return "This server has used today's chat budget, so I'll be back tomorrow. (An admin can raise the cap.)"
         mine = self.bot.store.chat_usage(guild_id, day, user_id=user_id)
         if mine.requests >= int(chat["daily_requests_per_user"]):
             return "You've reached today's limit of questions for me. I'll be back tomorrow."
@@ -306,7 +306,7 @@ class Chat(commands.Cog):
             await self.send(thread, refusal)
             return
 
-        ctx = tools.ToolContext(self.bot.awc, self.bot.nws, self.bot.fleet, cfg, clock.now)
+        ctx = tools.ToolContext(self.bot.awc, self.bot.nws, self.bot.fleets.get(guild_id), cfg, clock.now)
         thread_context = None if history else self.describe_thread(thread)
         async with thread.typing():
             reply = await convo.respond(members, ctx, context=thread_context, earlier=earlier, replied_to=replied)

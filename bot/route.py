@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import re
 from dataclasses import dataclass
 from functools import cache
@@ -152,6 +153,34 @@ def airport_by_ident(text: str) -> Point | None:
     if row is None and len(token) == 3 and token.isalpha():
         row = index.get("K" + token)
     return _airport_point(row) if row else None
+
+
+# Naming a point along a route by the airport it's near: a bigger airport
+# wins over a closer strip by this much, because it's the one pilots know.
+LANDMARK_BONUS_NM = {"L": 12, "M": 6, "S": 0}
+
+
+def nearby_airport(position: tuple[float, float], within_nm: float) -> tuple[Point, float] | None:
+    """The public-use airport that best names a spot en route, and its
+    distance: the nearest, with larger airports favoured (LANDMARK_BONUS_NM).
+    Seaplane bases are left out. None if nothing is within reach."""
+    lat, lon = position
+    dlat = within_nm / 60
+    dlon = within_nm / (60 * max(0.2, math.cos(math.radians(lat))))
+    best, best_score = None, None
+    for row in _gazetteer():
+        size = row[8]
+        if size not in LANDMARK_BONUS_NM or abs(row[5] - lat) > dlat or abs(row[6] - lon) > dlon:
+            continue
+        d = geo.distance_nm(position, (row[5], row[6]))
+        if d > within_nm:
+            continue
+        score = d - LANDMARK_BONUS_NM[size]
+        if best_score is None or score < best_score:
+            best, best_score = (row, d), score
+    if best is None:
+        return None
+    return _airport_point(best[0]), best[1]
 
 
 def _all_passes() -> list[dict]:

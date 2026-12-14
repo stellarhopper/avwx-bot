@@ -36,6 +36,22 @@ def bearing_deg(a: Point, b: Point) -> float:
     return (math.degrees(math.atan2(x, y)) + 360) % 360
 
 
+def intermediate(a: Point, b: Point, fraction: float) -> Point:
+    """The point `fraction` of the way from a to b along the great circle,
+    which is the track a direct leg flies. On a 700 nm leg it's several miles
+    from the straight line between the coordinates."""
+    lat1, lon1 = map(math.radians, a)
+    lat2, lon2 = map(math.radians, b)
+    d = distance_nm(a, b) / EARTH_RADIUS_NM
+    if d < 1e-9:
+        return a
+    ka, kb = math.sin((1 - fraction) * d) / math.sin(d), math.sin(fraction * d) / math.sin(d)
+    x = ka * math.cos(lat1) * math.cos(lon1) + kb * math.cos(lat2) * math.cos(lon2)
+    y = ka * math.cos(lat1) * math.sin(lon1) + kb * math.cos(lat2) * math.sin(lon2)
+    z = ka * math.sin(lat1) + kb * math.sin(lat2)
+    return math.degrees(math.atan2(z, math.hypot(x, y))), math.degrees(math.atan2(y, x))
+
+
 def point_in_polygon(point: Point, polygon: Sequence[Point]) -> bool:
     """Ray casting. The polygon may or may not repeat its first vertex."""
     lat, lon = point

@@ -2,12 +2,13 @@
 
 `briefing.gather` answers "what's the weather here now". This answers "what
 will it be along this route when I'm there": each airport at its estimated
-arrival time, winds aloft at cruise for each leg from whichever FB forecast
-covers that time, and hazards along a corridor rather than around a point.
+arrival time, the model's winds aloft at cruise in the middle of each leg
+when the aircraft is there, and hazards along a corridor rather than around a
+point.
 
 It runs in three steps, because each needs the one before:
 
-1. Winds aloft for each leg, from a rough arrival time at TAS.
+1. Winds aloft for each leg, at its midpoint and a rough time from TAS.
 2. The nav log with those winds, which gives the real arrival times.
 3. Weather at each airport at its arrival time, hazards over the whole flight,
    and the pass board for any pass the route crosses.
@@ -27,11 +28,11 @@ from .route import Point
 from .sources.awc import AirportInfo, Awc, Hazard, Metar, Pirep, Taf, TafPeriod
 from .sources.http import SourceError
 from .sources.nws import Alert, HourlyPeriod, Nws
-from .sources.windsaloft import Forecast, Wind, interpolate, pick
+from .sources.openmeteo import MODEL, OpenMeteo
+from .sources.windsaloft import Wind, interpolate
 from .wx import geo, navlog, runways
 from .wx.density_alt import density_altitude
 
-FB_FORECASTS = ("06", "12", "24")
 CORRIDOR_NM = 10  # hazards, alerts: how far either side of the route counts
 SAMPLE_NM = 10  # spacing of the points the corridor is checked at
 PASS_NEAR_NM = 5  # a pass this close to the route is "on" it
@@ -40,36 +41,36 @@ PIREP_AGE_HOURS = 3
 STANDARD_ALTIMETER = 29.92
 # A METAR still describes conditions this close to now.
 METAR_FRESH = timedelta(minutes=90)
-# A winds-aloft forecast is used for a leg this far outside its "for use"
-# window, at most. Beyond that it describes a different day's weather, and no
-# wind is the more honest assumption.
-FB_STRETCH = timedelta(hours=3)
 
 
 @dataclass(frozen=True, slots=True)
 class Performance:
-    """What the nav log needs from the aircraft. `assumed` when no aircraft was
-    given and generic numbers stand in."""
+    """What the nav log needs from the aircraft. Where neither a POH nor the
+    member gave a figure, a generic one stands in and is flagged: `generic_tas`
+    for the speed, `generic_fuel` for the fuel flow."""
 
     tas_kt: float
     burn_gph: float
     taxi_gal: float = 0.0
     climb_gal_per_1000ft: float = 0.0
-    assumed: bool = False
+    generic_tas: bool = False
+    generic_fuel: bool = False
+
+    @property
+    def assumed(self) -> bool:
+        return self.generic_tas or self.generic_fuel
 
 
-GENERIC = Performance(tas_kt=110, burn_gph=10, taxi_gal=1.5, climb_gal_per_1000ft=0.3, assumed=True)
+GENERIC = Performance(tas_kt=110, burn_gph=10, taxi_gal=1.5, climb_gal_per_1000ft=0.3,
+                      generic_tas=True, generic_fuel=True)
 
 
 @dataclass(frozen=True, slots=True)
 class LegWind:
     origin: str
     dest: str
-    site: str | None
-    forecast: str | None  # "06", "12", "24"
-    use: str | None  # "0200–0900Z"
-    covers: bool  # the forecast's use window includes the leg time
-    wind: Wind | None  # at cruise
+    at: datetime  # the time the wind is for: the middle of the leg
+    wind: Wind | None  # at cruise; None where the model doesn't reach
 
 
 @dataclass
@@ -109,7 +110,7 @@ class RouteWeather:
     wave: mountain.WaveRisk | None = None
     highest: tuple[str, float] | None = None
     problems: list[str] = field(default_factory=list)
-    winds_model: str | None = None  # model winds standing in for the FB
+    winds_model: str | None = None  # where the winds aloft came from
 
 
 async def _guard(problems: list[str], what: str, coro, default=None):
@@ -118,10 +119,6 @@ async def _guard(problems: list[str], what: str, coro, default=None):
     except SourceError as exc:
         problems.append(f"{what}: {exc}")
         return default
-
-
-def _pick_forecast(forecasts: dict[str, Forecast], when: datetime) -> tuple[str, Forecast, bool] | None:
-    return pick(forecasts, when, FB_STRETCH)
 
 
 def _samples(points: list[Point]) -> list[tuple[float, float]]:
@@ -160,12 +157,25 @@ async def plan(
     stops = {i for i in (stops or set()) if 0 < i < len(points) - 1}
     airport_ids = sorted({p.ident for p in points if p.kind == "airport"})
 
-    info, *fbs = await asyncio.gather(
+    # 1. Winds for each leg: at its middle, at a rough time from TAS alone
+    # (the nav log, which needs the winds, gives the real times).
+    mids, times, rough = [], [], departure
+    for a, b in zip(points, points[1:]):
+        leg_hours = geo.distance_nm(a.position, b.position) / performance.tas_kt
+        mids.append(geo.intermediate(a.position, b.position, 0.5))
+        times.append(rough + timedelta(hours=leg_hours / 2))
+        rough += timedelta(hours=leg_hours)
+    info, tables = await asyncio.gather(
         _guard(problems, "Airport data", awc.airports(airport_ids), {}),
-        *(_guard(problems, f"Winds aloft ({h} h)", awc.winds_aloft(h)) for h in FB_FORECASTS),
+        _guard(problems, "Winds aloft", OpenMeteo(awc.http).winds_at(mids, times)),
     )
     info: dict[str, AirportInfo] = info or {}
-    forecasts = {h: fc for h, fc in zip(FB_FORECASTS, fbs) if fc is not None}
+    leg_winds = [
+        LegWind(a.ident, b.ident, t, interpolate(levels, cruise_alt_ft) if levels else None)
+        for a, b, t, levels in zip(points, points[1:], times, tables or [{}] * len(times))
+    ]
+    if tables is not None and any(w.wind is None for w in leg_winds):
+        problems.append("Winds aloft: the model doesn't reach the flight time, so those legs assume no wind.")
 
     waypoints = [
         navlog.Waypoint(
@@ -175,33 +185,6 @@ async def plan(
         )
         for p in points
     ]
-
-    # 1. Winds for each leg, at a rough time from TAS alone.
-    leg_winds: list[LegWind] = []
-    rough = departure
-    for a, b in zip(points, points[1:]):
-        mid = ((a.lat + b.lat) / 2, (a.lon + b.lon) / 2)
-        leg_hours = geo.distance_nm(a.position, b.position) / performance.tas_kt
-        leg_time = rough + timedelta(hours=leg_hours / 2)  # the middle of the leg
-        rough += timedelta(hours=leg_hours)
-        chosen = _pick_forecast(forecasts, leg_time)
-        if chosen is None:
-            leg_winds.append(LegWind(a.ident, b.ident, None, None, None, False, None))
-            continue
-        key, fc, covers = chosen
-        site = hazards.nearest_fb_site(mid, fc.sites)
-        wind = interpolate(fc.site(site), cruise_alt_ft) if site else None
-        use = f"{fc.use_from}–{fc.use_to}Z" if fc.use_from else None
-        leg_winds.append(LegWind(a.ident, b.ident, site, key, use, covers, wind))
-    if forecasts and any(w.wind is None for w in leg_winds):
-        problems.append(
-            "Winds aloft: no forecast reaches the flight time, so those legs assume no wind."
-        )
-    elif forecasts and not all(w.covers for w in leg_winds):
-        problems.append(
-            "Winds aloft: the flight is just outside the period the latest winds-aloft forecasts cover; "
-            "the nearest one is used."
-        )
 
     # 2. The nav log.
     log = navlog.build(
@@ -263,8 +246,7 @@ async def plan(
         wave=board.wave if board else None,
         highest=max(known, key=lambda k: k[1]) if known else None,
         problems=problems + (board.problems if board else []),
-        winds_model=next((fc.model for fc in forecasts.values() if fc.model), None)
-        or (board.winds_model if board else None),
+        winds_model=MODEL if tables is not None else None,
     )
 
 

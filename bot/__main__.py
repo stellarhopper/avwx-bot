@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands
 
 from .config import Config, load_env_file
-from .fleet import FleetCache
+from .fleet import Fleets
 from .sources.awc import Awc
 from .sources.http import Http
 from .sources.nws import Nws
@@ -93,7 +93,10 @@ class AvwxBot(commands.Bot):
         self.http_client = Http(config.user_agent)
         self.awc = Awc(self.http_client)
         self.nws = Nws(self.http_client)
-        self.fleet = FleetCache(config.club_dir)
+        self.fleets = Fleets(config.club_dir)
+        if self.fleets.unclaimed():
+            log.error("%s has a club.toml or aircraft/ at the top, which no server uses: move them into "
+                      "%s/<server id>/", config.club_dir, config.club_dir)
         self.claude = None
         if chat_ready:
             import anthropic

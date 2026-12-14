@@ -268,41 +268,25 @@ async def test_an_outlook_shows_the_next_mornings_forecasts():
     from bot.render import brief as brief_render
 
     api = clients()
-    # In UTC the outlook's winds are for 09Z, inside the fixture FB's 02-09Z.
+    # The outlook's winds are for mid-morning of the day it's for: 09:00.
     utc = guildcfg.effective({"schema_version": 1, "timezone": "Etc/UTC"})
     target = datetime(2026, 10, 24, 6, 0, tzinfo=timezone.utc)
     data = await briefing.gather(
         api.awc, api.nws, title="Outlook", airports=["KBJC", "KDEN"], config=utc,
         include=utc["brief"]["include"], now=NOW, target=target,
     )
-    assert data.target == target and data.winds is not None and data.problems == []
+    assert data.target == target and data.problems == []
+    assert data.winds.valid == datetime(2026, 10, 24, 9, tzinfo=timezone.utc)
     assert brief_render._strip_label(data) == "TAF from 6am"
     brief_render.render(data)
 
-    # In Denver they're for 15Z, which that FB doesn't reach: the outlook says
-    # so rather than showing tonight's winds as tomorrow's.
+    # In Denver that's 15Z, past what the FB used to reach; the model has it.
     data = await briefing.gather(
         api.awc, api.nws, title="Outlook", airports=["KBJC"], config=cfg(), include=cfg()["brief"]["include"],
         now=NOW, target=datetime(2026, 10, 24, 6, 0, tzinfo=ZoneInfo("America/Denver")),
     )
-    assert data.winds is None and any("far ahead" in p for p in data.problems)
+    assert data.winds.valid == datetime(2026, 10, 24, 15, tzinfo=timezone.utc) and data.winds.site == "DEN"
     brief_render.render(data)
-
-
-def test_the_fb_for_a_time_is_the_one_whose_use_period_covers_it():
-    from bot.sources.windsaloft import Forecast, pick
-
-    fbs = {
-        "06": Forecast(valid="240600Z", use_from="0200", use_to="0900"),
-        "12": Forecast(valid="241200Z", use_from="0900", use_to="1800"),
-        "24": Forecast(valid="250000Z", use_from="1800", use_to="0600"),
-    }
-    three = timedelta(hours=3)
-    assert pick(fbs, datetime(2026, 10, 24, 15, tzinfo=timezone.utc), three)[0] == "12"
-    assert pick(fbs, datetime(2026, 10, 25, 3, tzinfo=timezone.utc), three)[0] == "24"
-    key, _, covers = pick(fbs, datetime(2026, 10, 25, 8, tzinfo=timezone.utc), three)
-    assert key == "24" and not covers  # two hours past its period: nearest, flagged
-    assert pick(fbs, datetime(2026, 10, 25, 12, tzinfo=timezone.utc), three) is None
 
 
 async def test_scheduler_posts_each_slot_once_and_retries_failures_a_few_times(monkeypatch):

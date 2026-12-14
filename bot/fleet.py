@@ -1,10 +1,15 @@
-"""The club's aircraft: profiles and manuals, from files on the Pi.
+"""A club's aircraft: profiles and manuals, from files on the Pi.
 
-Layout, under CLUB_DIR (default /var/lib/avwx-bot/club):
+Each server has its own, in a directory named for its ID under CLUB_DIR
+(default /var/lib/avwx-bot/club):
 
-    club.toml                       club name, reserve policy, rules and SOPs
-    aircraft/<TAIL>/aircraft.toml   one profile per aircraft
-    aircraft/<TAIL>/manuals/*.pdf   the POH, supplements, pilot's guides
+    <guild id>/club.toml                       club name, reserve policy, rules and SOPs
+    <guild id>/aircraft/<TAIL>/aircraft.toml   one profile per aircraft
+    <guild id>/aircraft/<TAIL>/manuals/*.pdf   the POH, supplements, pilot's guides
+
+A server without a directory is not a club: it gets no aircraft, so the chat
+plans with the speed and fuel flow members give and offers nothing that needs
+a POH's numbers. One club's aircraft never answer for another server.
 
 It lives outside the checkout because deployment resets the checkout, and
 because a club's manuals and weighing records are the club's business, not
@@ -334,3 +339,22 @@ class FleetCache:
             self._club = load(self.dir)
             self._stamp = stamp
         return self._club
+
+
+class Fleets:
+    """Every server's club, each from CLUB_DIR/<guild id>/."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._caches: dict[int, FleetCache] = {}
+
+    def get(self, guild_id: int) -> FleetCache:
+        cache = self._caches.get(guild_id)
+        if cache is None:
+            cache = self._caches[guild_id] = FleetCache(self.root / str(int(guild_id)))
+        return cache
+
+    def unclaimed(self) -> bool:
+        """Files at the top of CLUB_DIR, from before clubs were per server.
+        They belong to no server until they're moved into one's directory."""
+        return (self.root / "club.toml").is_file() or (self.root / "aircraft").is_dir()

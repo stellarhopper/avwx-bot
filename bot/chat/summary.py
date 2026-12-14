@@ -27,7 +27,6 @@ from datetime import datetime
 from ..flightwx import AirportOutlook, RouteWeather
 from ..hazards import label as hazard_label
 from ..hazards import weight as hazard_weight
-from ..sources import windsaloft
 from ..sources.awc import TafPeriod
 from ..wx import fmt, runways
 
@@ -39,6 +38,7 @@ RIDGE_CLEARANCE_FT = 2000
 STRONG_CRUISE_WIND_KT = 30
 TAKEOFF_RUNWAY_SHARE = 0.7
 CLIMB_MIN_FPM = 500
+NOTHING = "Nothing outside normal parameters found."
 
 
 def when(dt: datetime | None, tz) -> str | None:
@@ -163,12 +163,15 @@ def route(rw: RouteWeather, tz, *, aircraft=None, now: datetime) -> dict:
                 f"{usable:g} gal usable"
             )
 
-    if rw.winds_model:
-        attention.append(windsaloft.disclaimer(rw.winds_model))
     if any(w.wind is None for w in rw.leg_winds):
-        attention.append("No winds-aloft forecast reaches the flight time: times and fuel assume no wind")
-    if rw.performance.assumed:
-        attention.append("No aircraft given: times and fuel use a generic 110 kt and 10 gph")
+        attention.append("No model winds aloft for the flight time: times and fuel assume no wind")
+    perf = rw.performance
+    if perf.generic_tas:
+        attention.append(f"No aircraft or TAS given: times and fuel use a generic {perf.tas_kt:g} kt "
+                         f"and {perf.burn_gph:g} gph")
+    elif perf.generic_fuel:
+        attention.append(f"No aircraft or fuel flow given: fuel uses a generic {perf.burn_gph:g} gph "
+                         f"(times use the {perf.tas_kt:g} kt TAS given)")
     for w in rw.leg_winds:
         if w.wind and w.wind.speed_kt >= STRONG_CRUISE_WIND_KT:
             attention.append(f"Winds aloft {w.origin}→{w.dest}: {fmt.wind(w.wind.direction, w.wind.speed_kt)} at cruise")
@@ -205,16 +208,16 @@ def route(rw: RouteWeather, tz, *, aircraft=None, now: datetime) -> dict:
         "cruise_altitude_ft": rw.cruise_alt_ft,
         "performance": {"tas_kt": rw.performance.tas_kt, "gph": rw.performance.burn_gph,
                         "assumed": rw.performance.assumed},
-        "attention": attention or ["Nothing outside normal parameters found."],
+        "attention": attention or [NOTHING],
         "flights": flights,
         "total": {"distance_nm": round(log.distance_nm, 1), "flying_minutes": round(log.minutes)},
         "winds_aloft": [
-            {"leg": f"{w.origin}→{w.dest}", "site": w.site, "forecast": w.forecast, "use": w.use,
-             "covers_leg_time": w.covers,
+            {"leg": f"{w.origin}→{w.dest}", "for": when(w.at, tz),
              "wind": fmt.wind(w.wind.direction, w.wind.speed_kt) if w.wind else None,
              "temp_c": w.wind.temp_c if w.wind else None}
             for w in rw.leg_winds
         ],
+        "winds_aloft_source": rw.winds_model,
         "airports": airports,
         "hazards": hazards,
         "nws_alerts": alerts,
@@ -243,7 +246,7 @@ def outlook_only(outlooks: list[AirportOutlook], problems: list[str], tz, *, air
         data, items = airport(o, tz, crosswind_limit=aircraft.max_demo_crosswind_kt if aircraft else None, now=now)
         airports.append(data)
         attention.extend(items)
-    out = {"attention": attention or ["Nothing outside normal parameters found."], "airports": airports}
+    out = {"attention": attention or [NOTHING], "airports": airports}
     if problems:
         out["missing_data"] = problems
     return out

@@ -1,8 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from bot import flightwx, route
-from bot.sources import windsaloft
-from bot.sources.windsaloft import Forecast
+from bot.sources.openmeteo import MODEL
 from conftest import FIXTURE_TIME
 from fakeapi import clients
 
@@ -13,13 +12,6 @@ async def plan(items, **kw):
     kw.setdefault("departure", FIXTURE_TIME)
     kw.setdefault("now", FIXTURE_TIME)
     return await flightwx.plan(c.awc, c.nws, points, cruise_alt_ft=13500, **kw)
-
-
-def test_fb_use_window_crosses_midnight():
-    fc = Forecast(valid="250000Z", use_from="1800", use_to="0600")
-    start, end = windsaloft.use_window(fc, FIXTURE_TIME)
-    assert start == datetime(2026, 10, 24, 18, tzinfo=timezone.utc)
-    assert end == datetime(2026, 10, 25, 6, tzinfo=timezone.utc)
 
 
 async def test_mountain_route_now():
@@ -34,7 +26,10 @@ async def test_mountain_route_now():
     assert {p.id for p in rw.passes} == {"rollins", "rabbit_ears"}
     assert rw.wave is not None
     assert rw.highest == ("Rollins Pass (VPROL)", 11671)
-    assert all(w.site == "DEN" and w.wind is not None for w in rw.leg_winds)
+    # Model winds at each leg's middle, at cruise, for the time it's flown.
+    assert all(w.wind is not None for w in rw.leg_winds) and rw.winds_model == MODEL
+    assert rw.leg_winds[0].at < rw.leg_winds[1].at
+    assert rw.log.flights[0].legs[0].wind_dir == rw.leg_winds[0].wind.direction
     assert [a.office for a in rw.afds] == ["BOU"]
 
 
@@ -45,9 +40,9 @@ async def test_later_arrival_uses_the_nws_hourly_forecast():
     gnb = rw.airports[-1]
     assert gnb.wind_source == "NWS hourly forecast"
     assert gnb.hourly is not None and gnb.density_source.startswith("forecast temperature")
-    # The FB fixture is six days older than this flight: no wind, rather than the wrong day's.
+    # The model capture ends on 25 Oct: no wind, rather than the wrong day's.
     assert all(w.wind is None for w in rw.leg_winds)
-    assert any("no forecast reaches the flight time" in p for p in rw.problems)
+    assert any("doesn't reach the flight time" in p for p in rw.problems)
 
 
 async def test_a_failing_source_costs_only_its_section():

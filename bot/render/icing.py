@@ -7,7 +7,7 @@ moved up by the field elevation). The G-AIRMET icing layer is drawn for each
 it's only within the radius; where its base is the freezing level, the band
 the freezing level spans is shaded darker, since the icing starts somewhere
 in it. Over that go the cloud bases from the METAR (up to now) and TAF
-(after), shaded by cover, with TEMPO/PROB groups outlined; then the GFS
+(after), shaded by cover, with TEMPO/PROB groups outlined; then the model's
 freezing level, and the icing PIREPs and pilot-reported cloud tops, at the
 time and height they were reported.
 """
@@ -102,7 +102,7 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
         c.line([(nx, y), (nx, y + h)], fill=MUTED)
         c.text(nx + 3, y + 2, "now", size=8.5, fill=MUTED)
 
-    # GFS freezing level.
+    # The model's freezing level.
     points = [(tx(t), fy(max(ft, report.elevation_ft))) for t, ft in (report.freezing.hours if report.freezing else [])
               if t0 <= t <= t1]
     if len(points) >= 2:
@@ -200,7 +200,7 @@ def legend(c: Canvas, x: float, y: float, report: IcingReport) -> float:
         items.append((lambda cx, cy: c.rect(cx, cy - 5, 14, 10, fill=ICE_VARIES), "base varies with the freezing level"))
     if report.freezing is not None:
         items.append((lambda cx, cy: c.line([(cx, cy), (cx + 14, cy)], fill=FREEZING, width=2),
-                      "Freezing level (GFS model)"))
+                      "Freezing level (HRRR/GFS model)"))
     spans = report.cloud_spans()
     if any(span.layers for span in spans):
         def clouds(cx, cy):
@@ -326,7 +326,7 @@ def _card(c: Canvas, report: IcingReport, tz) -> float:
         c.text(PAD, y, f"⚠ {problem}", size=10.5, fill=WARN)
         y += 16
     c.line([(PAD, y + 4), (WIDTH - PAD, y + 4)], fill=BORDER)
-    c.text(PAD, y + 12, "aviationweather.gov · open-meteo.com (GFS freezing level, model data) — for awareness, "
+    c.text(PAD, y + 12, "aviationweather.gov · open-meteo.com (HRRR/GFS freezing level, model data) — for awareness, "
            "not an official briefing", size=10, fill=FAINT)
     return y + 34
 
@@ -346,7 +346,7 @@ def _empty(c: Canvas, y: float, text: str) -> float:
 
 def section(c: Canvas, y: float, report: IcingReport, tz) -> float:
     """The brief's icing section: the chart and what to notice."""
-    y = _section(c, y, f"Icing — {report.station}", f"G-AIRMET within {report.radius_nm:g} nm · freezing level GFS model")
+    y = _section(c, y, f"Icing — {report.station}", f"G-AIRMET within {report.radius_nm:g} nm · freezing level HRRR/GFS model")
     notes = [line for line in report.attention(tz) if "not an official forecast" not in line]
     y = attention_block(c, PAD, y, WIDTH - 2 * PAD, notes[:4], size=10.5) + 10
     y = chart(c, PAD, y, WIDTH - 2 * PAD, 140, report, tz)

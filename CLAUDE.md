@@ -53,6 +53,11 @@ the layout.
   together.
 - Aircraft profiles never get default values. A missing number rejects the
   profile. Performance lookups never extrapolate past a table.
+- Each server's aircraft are in `CLUB_DIR/<guild id>/` (`fleet.Fleets`) and
+  never answer for another server. A server without aircraft is offered
+  `tools.definitions()` without the POH tools (W&B, takeoff and landing,
+  manuals), and those refuse in code too. Its flight plans use the TAS and
+  fuel flow members give.
 - `tests/fakeclaude.py` scripts API responses. `scripts/chat_smoke.py` hits the
   real API and costs money: run it only by hand.
 

@@ -438,14 +438,21 @@ def chat_status_text(bot, guild_id: int) -> str:
     today = clock.now().astimezone(tz).date()
     day = bot.store.chat_usage(guild_id, today.isoformat())
     month = bot.store.chat_usage(guild_id, today.replace(day=1).isoformat(), today.isoformat())
-    club = bot.fleet.get()
+    fleet = bot.fleets.get(guild_id)
+    club = fleet.get()
     lines = [
         f"**Chat:** {_onoff(chat['enabled'])} here; {host}",
         f"**Today:** {day.requests} requests, ${day.cost_usd:.2f} of the ${float(chat['daily_usd_cap']):.2f} cap",
         f"**This month:** {month.requests} requests, ${month.cost_usd:.2f}",
         f"**Aircraft:** {', '.join(f'{a.tail} ({a.type})' for a in club.aircraft.values()) or 'none'}"
-        f" from `{bot.config.club_dir}`",
+        f" from `{fleet.dir}`",
     ]
+    if not club.aircraft:
+        lines.append("Without aircraft, the chat plans flights from a TAS and fuel flow members give, and has "
+                     "no weight and balance, takeoff and landing distances or manuals.")
+    if bot.fleets.unclaimed():
+        lines.append(f"⚠️ `{bot.config.club_dir}` has a club.toml or aircraft/ at the top, which no server uses. "
+                     f"For this server, move them into `{fleet.dir}`.")
     for problem in club.problems:
         lines.append(f"⚠️ {problem[:300]}")
     return "\n".join(lines)

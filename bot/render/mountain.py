@@ -142,12 +142,11 @@ def legend(c: Canvas, y: float, board: MountainBoard, *, size: float = 10) -> fl
 
 
 def model_note(c: Canvas, y: float, model: str | None) -> float:
-    """The disclaimer under anything worked out from model winds."""
-    note = windsaloft.disclaimer(model)
-    if note is None:
+    """Where the winds came from, under anything worked out from them."""
+    if model is None:
         return y
-    for line in c.wrap(f"⚠ {note}", WIDTH - 2 * PAD, size=10.5):
-        c.text(PAD, y + 7, line, size=10.5, fill=WARN, anchor="lm")
+    for line in c.wrap(windsaloft.source_note(model), WIDTH - 2 * PAD, size=10.5):
+        c.text(PAD, y + 7, line, size=10.5, fill=FAINT, anchor="lm")
         y += 15
     return y
 
@@ -173,7 +172,7 @@ def _draw(c: Canvas, board: MountainBoard, tz, units) -> float:
     y = pass_rows(c, y, board.passes) + 10
     y = legend(c, y, board) + 16
     if board.ridge_winds:
-        y = section_title(c, y, "Ridge-level winds", "GFS model, kt" if board.winds_model else "forecast, kt")
+        y = section_title(c, y, "Ridge-level winds", "model, kt")
         y = ridge_table(c, y, board, units) + 6
         y = model_note(c, y, board.winds_model) + 10
     if board.density:
@@ -247,5 +246,5 @@ def board_alt(board: MountainBoard) -> str:
     for p in board.passes:
         parts.append(f"{p.name} {STATUS_LABELS[p.status]}")
     if board.winds_model:
-        parts.append(windsaloft.disclaimer(board.winds_model))
+        parts.append(windsaloft.source_note(board.winds_model))
     return ". ".join(parts)
