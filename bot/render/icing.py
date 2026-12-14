@@ -27,6 +27,7 @@ ICE = (167, 139, 250)
 ICE_FILL = (78, 66, 128)
 ICE_VARIES = (54, 47, 86)
 GROUND = (52, 44, 38)
+FIELD = (196, 160, 112)  # the field-elevation line and its label
 FREEZING = ACCENT
 PIREP_COLORS = {1: TEXT, 2: TEXT, 3: WARN, 4: DANGER}
 PAST_HOURS = 3  # the chart shows this much before now, for the PIREPs
@@ -68,12 +69,10 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
         c.line([(px, fy(ft)), (px + pw, fy(ft))], fill=PANEL_HI)
         label = f"FL{ft // 100}" if ft >= 18000 else f"{ft // 1000}k"
         c.text(px - 6, fy(ft), label, size=9, fill=FAINT, anchor="rm")
-    # The ground, at the airport's elevation.
+    # The ground, at the airport's elevation. Its line and label are drawn
+    # last, over everything, so a field near sea level is still marked.
     if report.elevation_ft > 0:
         c.rect(px, fy(report.elevation_ft), pw, y + h - fy(report.elevation_ft), fill=GROUND)
-    # Inside the ground band, so it can't collide with the 5k label.
-    if y + h - fy(report.elevation_ft) >= 14:
-        c.text(px + 6, fy(report.elevation_ft) + 3, f"field {report.elevation_ft:,} ft", size=8.5, fill=FAINT)
 
     # G-AIRMET icing: one block per snapshot, the 3 hours around its time.
     for near in sorted(report.areas, key=lambda a: -a.distance_nm):
@@ -131,6 +130,9 @@ def chart(c: Canvas, x: float, y: float, w: float, h: float, report: IcingReport
             c.line([(cx - 6, ty + 4), (cx - 6, ty), (cx + 6, ty), (cx + 6, ty + 4)], fill=CLOUD_COLORS["OVC"], width=2)
 
     c.rect(px, y, pw, h, outline=BORDER)
+    field_y = min(fy(report.elevation_ft), y + h - 1)
+    c.line([(px, field_y), (px + pw, field_y)], fill=FIELD, width=2)
+    c.text(px + 6, field_y - 3, f"Field {report.elevation_ft:,} ft", style="semibold", size=8.5, fill=FIELD, anchor="ld")
     # Hours, local over Zulu, every 3.
     tick = t0.replace(minute=0, second=0, microsecond=0)
     while tick.hour % 3:
@@ -169,9 +171,16 @@ def _clouds(c: Canvas, report: IcingReport, tx, fy, t0, t1) -> None:
                 label = f"{span.source} {label}"
             if right - left >= c.text_width(label, style="semibold", size=8) + 6:
                 # TEMPO/PROB labels go under their band: they're usually
-                # the lower layer, and the prevailing one's label is above.
-                if span.conditional:
+                # the lower layer, and the prevailing one's label is above at
+                # the left. Too near the field line for that, above at the right.
+                field_y = fy(report.elevation_ft)
+                if span.conditional and by + 14 <= field_y:
                     c.text(left + 3, by + 2, label, style="semibold", size=8, fill=color, anchor="la")
+                elif span.conditional:
+                    # It may land on another layer's band: back it so it reads.
+                    tw = c.text_width(label, style="semibold", size=8)
+                    c.rect(right - tw - 6, by - CLOUD_BAND - 13, tw + 6, 12, fill=BG, radius=2)
+                    c.text(right - 3, by - CLOUD_BAND - 2, label, style="semibold", size=8, fill=color, anchor="rd")
                 else:
                     c.text(left + 3, by - CLOUD_BAND - 2, label, style="semibold", size=8, fill=color, anchor="ld")
 
@@ -180,7 +189,8 @@ def legend(c: Canvas, x: float, y: float, report: IcingReport) -> float:
     """A key to what's on this chart, and only that."""
     t0, t1 = _span(report)
     over = [a for a in report.areas if a.over]
-    items = []
+    items = [(lambda cx, cy: c.line([(cx, cy), (cx + 14, cy)], fill=FIELD, width=2),
+              f"Field elevation {report.elevation_ft:,} ft (ground shaded below)")]
     if over:
         items.append((lambda cx, cy: c.rect(cx, cy - 5, 14, 10, fill=ICE_FILL, outline=ICE),
                       "Icing over the airport (G-AIRMET)"))
@@ -219,8 +229,6 @@ def legend(c: Canvas, x: float, y: float, report: IcingReport) -> float:
                 c.rect(cx + i * 12, cy - 4, 8, 8, fill=color, radius=1)
 
         items.append((colours, "PIREP intensity: light, moderate, severe", 36))
-    if not items:
-        return y
     cx, cy = x, y + 6
     for item in items:
         draw, label, swatch = (*item, 14)[:3]
