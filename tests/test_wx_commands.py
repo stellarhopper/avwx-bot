@@ -5,9 +5,9 @@ from bot.store import Store
 from fakeapi import clients
 from fakes import GUILD, FakeGuild, FakeInteraction
 
-# The flying club's home airports, in their order. Of these, only KBJC,
-# KAPA, KCOS and KDEN issue TAFs; in the fixtures only KAPA and KDEN do.
-CLUB_HOME = ["KBJC", "KBDU", "KLMO", "KFNL", "KGXY", "KAPA", "KCOS", "KDEN"]
+# A server's home airports, in its order. Of these, only KBJC, KAPA, KCOS
+# and KDEN issue TAFs; in the fixtures only KAPA and KDEN do.
+HOME = ["KBJC", "KEIK", "KLMO", "KFNL", "KFLY", "KAPA", "KCOS", "KDEN"]
 
 
 def setup(home):
@@ -24,7 +24,7 @@ async def run_taf(cog, interaction, airports=None):
 
 
 async def test_bare_taf_finds_the_airports_that_have_one_anywhere_in_the_list():
-    cog, i = setup(CLUB_HOME)
+    cog, i = setup(HOME)
     content, kwargs = await run_taf(cog, i)
     # KAPA and KDEN are sixth and eighth: past a first-four cut, but shown.
     assert "TAF KAPA" in content and "TAF KDEN" in content
@@ -33,7 +33,7 @@ async def test_bare_taf_finds_the_airports_that_have_one_anywhere_in_the_list():
 
 
 async def test_typed_airports_without_a_taf_are_left_out_quietly():
-    cog, i = setup(CLUB_HOME)
+    cog, i = setup(HOME)
     content, _ = await run_taf(cog, i, "bjc apa")
     assert "TAF KAPA" in content and "KBJC" not in content and "No TAF" not in content
 

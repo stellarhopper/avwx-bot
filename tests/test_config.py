@@ -17,11 +17,11 @@ def test_db_path_precedence(monkeypatch):
 
 
 def test_host_daily_limits(monkeypatch):
-    monkeypatch.setenv("CHAT_HOST_DAILY_USD", "1222394252122915007:1, 42:2.5")
-    assert config._usd_by_guild("CHAT_HOST_DAILY_USD") == {1222394252122915007: 1.0, 42: 2.5}
+    monkeypatch.setenv("CHAT_HOST_DAILY_USD", "123456789012345678:1, 42:2.5")
+    assert config._usd_by_guild("CHAT_HOST_DAILY_USD") == {123456789012345678: 1.0, 42: 2.5}
     monkeypatch.setenv("CHAT_HOST_DAILY_USD", "")
     assert config._usd_by_guild("CHAT_HOST_DAILY_USD") == {}
-    for bad in ("1222394252122915007", "x:1", "42:-1"):
+    for bad in ("123456789012345678", "x:1", "42:-1"):
         monkeypatch.setenv("CHAT_HOST_DAILY_USD", bad)
         with pytest.raises(SystemExit):
             config._usd_by_guild("CHAT_HOST_DAILY_USD")

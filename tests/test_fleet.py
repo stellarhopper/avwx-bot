@@ -20,7 +20,7 @@ def profile(club: Path) -> Path:
 
 def test_loads_the_club_and_its_plane():
     club = fleet.load(CLUB)
-    assert club.name == "Test Flying Club" and club.reserve_minutes == 45
+    assert club.name == "Test Club" and club.reserve_minutes == 45
     assert "mountain checkout" in club.rules
     plane = club.get("9999x")  # tails are normalized
     assert plane.type == "Cessna 182G" and plane.limits.usable_gal == 60

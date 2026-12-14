@@ -1,5 +1,5 @@
 # Test club. Not real data.
-name = "Test Flying Club"
+name = "Test Club"
 reserve_minutes = 45
 rules = """
 Mountain flights need a club mountain checkout.

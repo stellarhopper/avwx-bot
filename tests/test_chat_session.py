@@ -46,7 +46,7 @@ async def test_tool_round_then_answer_and_the_request_shape():
     assert first["betas"] == [session.FALLBACK_BETA]
     assert first["thinking"] == {"type": "adaptive"} and first["cache_control"] == {"type": "ephemeral"}
     assert first["system"][-1]["cache_control"] == {"type": "ephemeral"}
-    assert "Test Flying Club" in first["system"][-1]["text"]
+    assert "Test Club" in first["system"][-1]["text"]
     assert all(t["strict"] and t["input_schema"]["additionalProperties"] is False for t in first["tools"])
 
     # Both results in one message, in call order; the bad tail is an error.
@@ -100,7 +100,7 @@ async def test_round_cap_forces_an_answer():
 
 
 async def test_tool_calls_written_as_text_are_never_posted():
-    leaked = 'Checking.\n<invoke name="flight_plan">\n<parameter name="tail">N648F</parameter>\n</invoke>'
+    leaked = 'Checking.\n<invoke name="flight_plan">\n<parameter name="tail">N9999X</parameter>\n</invoke>'
     reply = await convo(FakeClaude(message(text(leaked)))).respond([ALICE], ctx())
     assert reply.text == "Checking."
     reply = await convo(FakeClaude(message(text('<invoke name="x"><parameter name="a">1'), stop="max_tokens"))).respond([ALICE], ctx())

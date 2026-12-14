@@ -164,7 +164,7 @@ control, so it applies before the bot ever sees the command.
 A flying club can talk to the bot about flights. @mention it in a chat channel:
 
 > @avwx-bot KBJC, Rollins pass, Granby, Kremmling, SBS, KBJC tomorrow at 8 in
-> N648F, landing at Granby and Steamboat. Max gross. What should I know?
+> N9999X, landing at Granby and Steamboat. Max gross. What should I know?
 
 In a text channel the bot opens a thread on that message. In an existing thread,
 such as a day's brief thread, it answers in place. After that it
@@ -249,7 +249,7 @@ that server:
 club/
   123456789012345678/            the server ID (Developer Mode: right-click the server, Copy Server ID)
     club.toml                    name, reserve_minutes, rules
-    aircraft/N648F/
+    aircraft/N9999X/
       aircraft.toml              the profile
       manuals/poh.pdf, ...       POH, supplements, avionics guides
 ```

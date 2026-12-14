@@ -110,7 +110,7 @@ def _tool(name: str, description: str, properties: dict, required: list[str]) ->
     }
 
 
-_TAIL = {"type": "string", "description": "Club aircraft tail number, e.g. N648F."}
+_TAIL = {"type": "string", "description": "Club aircraft tail number, e.g. N9999X."}
 _LOCAL = {"type": "string", "description": "Local time at the departure, as YYYY-MM-DD HH:MM."}
 _POINTS = {
     "type": "array", "items": {"type": "string"},
