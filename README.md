@@ -108,10 +108,10 @@ for the days you choose. Each day's briefs share one thread: a forum post, or
 in a text channel a thread on the day's first brief. A brief from 18:00 on is
 an outlook for the next day. It opens that day's thread, and its TAF strips and
 winds aloft cover that day from 06:00. So with the default times, 06:30 and
-18:00, the evening outlook starts the thread and the morning brief follows in
+18:30, the evening outlook starts the thread and the morning brief follows in
 it. A brief is skipped if the bot was down for more than an hour past its time,
 and none posts twice. Older configs with a single `time` get that time plus
-18:00. Each section is fetched separately, so a
+18:30. Each section is fetched separately, so a
 source that's down costs only its own section, and the image says which
 section is missing. The image includes the aviation part of the NWS forecast
 discussion. `/brief` posts the same way on demand. Neither posts raw reports or

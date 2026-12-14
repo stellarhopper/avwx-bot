@@ -83,8 +83,8 @@
           "minItems": 1,
           "maxItems": 24,
           "uniqueItems": true,
-          "default": ["06:30", "18:00"],
-          "description": "Local times to post a brief. From 18:00 a brief goes in the next day's thread, as an outlook for that day; earlier ones go in the day's own thread. Older configs had a single `time`, read as that time plus 18:00."
+          "default": ["06:30", "18:30"],
+          "description": "Local times to post a brief. From 18:00 a brief goes in the next day's thread, as an outlook for that day; earlier ones go in the day's own thread. Older configs had a single `time`, read as that time plus 18:30."
         },
         "days": {
           "type": "array",

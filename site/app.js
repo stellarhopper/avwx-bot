@@ -8,6 +8,8 @@ const REGIONS_URL = "regions.json";
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 // From this local time a brief is for the next day (bot/guildcfg.py NEXT_DAY_FROM).
 const NEXT_DAY_FROM = "18:00";
+// The evening outlook an older config's single time is joined by (OUTLOOK_TIME).
+const OUTLOOK_TIME = "18:30";
 const MAX_BRIEF_TIMES = 24;
 const COMMANDS = ["metar", "taf", "brief", "winds", "pirep", "discussion", "mountain", "alerts"];
 const BRIEF_PARTS = {
@@ -489,7 +491,7 @@ function upgrade(doc) {
   const brief = doc?.brief;
   if (!brief || typeof brief !== "object" || !("time" in brief)) return doc;
   const { time, ...rest } = brief;
-  if (!("times" in rest) && typeof time === "string") rest.times = [...new Set([time, NEXT_DAY_FROM])].sort();
+  if (!("times" in rest) && typeof time === "string") rest.times = [...new Set([time, OUTLOOK_TIME])].sort();
   return { ...doc, brief: rest };
 }
 

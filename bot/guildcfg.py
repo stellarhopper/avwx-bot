@@ -108,12 +108,15 @@ def _merge(base: dict, over: dict) -> dict:
 # From this local time a brief is for the next day: the evening outlook, posted
 # in the next day's thread.
 NEXT_DAY_FROM = "18:00"
+# The evening outlook's time in the defaults, and the one an older config's
+# single brief time is joined by.
+OUTLOOK_TIME = "18:30"
 
 
 def upgrade(doc: dict) -> dict:
     """An older document in today's shape. The brief once had one `time`; it's
     now a list of `times`, and the old single time becomes that time plus the
-    evening outlook. site/app.js does the same when it opens an old config.
+    evening outlook (OUTLOOK_TIME). site/app.js does the same when it opens an old config.
     Tolerates any shape, like normalise()."""
     brief = doc.get("brief") if isinstance(doc, dict) else None
     # Anything but a string is left for validation to name.
@@ -122,7 +125,7 @@ def upgrade(doc: dict) -> dict:
     doc = copy.deepcopy(doc)
     brief = doc["brief"]
     old = brief.pop("time")
-    brief.setdefault("times", sorted({old, NEXT_DAY_FROM}))
+    brief.setdefault("times", sorted({old, OUTLOOK_TIME}))
     return doc
 
 

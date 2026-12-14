@@ -21,7 +21,7 @@ def test_defaults_are_valid():
 
 def test_defaults_come_from_schema():
     d = guildcfg.defaults()
-    assert d["brief"]["times"] == ["06:30", "18:00"]
+    assert d["brief"]["times"] == ["06:30", "18:30"]
     assert d["brief"]["enabled"] is False
     assert d["alerts"]["triggers"]["metar_gust_kt"] == 35
     assert d["commands"]["metar"] is True
@@ -36,12 +36,12 @@ def test_effective_overlays_stored_values():
 def test_an_old_single_brief_time_becomes_that_time_and_the_outlook():
     old = {"schema_version": 1, "brief": {"enabled": True, "time": "04:30"}}
     eff = guildcfg.effective(old)
-    assert eff["brief"]["times"] == ["04:30", "18:00"] and "time" not in eff["brief"]
+    assert eff["brief"]["times"] == ["04:30", "18:30"] and "time" not in eff["brief"]
     assert old["brief"]["time"] == "04:30"  # the stored document isn't touched
-    assert guildcfg.effective({"schema_version": 1, "brief": {"time": "18:00"}})["brief"]["times"] == ["18:00"]
+    assert guildcfg.effective({"schema_version": 1, "brief": {"time": "18:30"}})["brief"]["times"] == ["18:30"]
     # An imported old file is upgraded before it's validated.
     doc = guildcfg.parse_import(json.dumps(old).encode())
-    assert doc["brief"] == {"enabled": True, "times": ["04:30", "18:00"]}
+    assert doc["brief"] == {"enabled": True, "times": ["04:30", "18:30"]}
     # Nonsense passes through to validation, which names it.
     assert guildcfg.validate(guildcfg.upgrade({"schema_version": 1, "brief": {"time": 5}}))
 
@@ -89,7 +89,7 @@ def test_parse_import_errors():
 def test_diff_lists_only_effective_changes():
     before = {"schema_version": 1}
     after = {"schema_version": 1, "brief": {"times": ["07:00"], "enabled": False}}
-    assert guildcfg.diff(before, after) == [("brief.times", ["06:30", "18:00"], ["07:00"])]
+    assert guildcfg.diff(before, after) == [("brief.times", ["06:30", "18:30"], ["07:00"])]
     assert guildcfg.diff(guildcfg.defaults(), {"schema_version": 1}) == []
 
 

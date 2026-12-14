@@ -59,8 +59,8 @@ def test_from_18_00_a_brief_is_the_outlook_for_the_next_day():
 def test_days_are_the_days_briefs_are_for():
     weekdays = ["mon", "tue", "wed", "thu", "fri"]
     # Friday evening's outlook is for Saturday: off. Sunday evening's is for Monday: on.
-    assert slots(at("18:05", day=23), days=weekdays) == []
-    assert slots(at("18:05", day=25), days=weekdays) == [("2026-10-26", "18:00", True)]
+    assert slots(at("18:35", day=23), days=weekdays) == []
+    assert slots(at("18:35", day=25), days=weekdays) == [("2026-10-26", "18:30", True)]
     assert slots(at("06:45", day=26), days=weekdays) == [("2026-10-26", "06:30", False)]
     assert slots(at("06:45"), days=weekdays) == []  # the 24th is a Saturday
 
@@ -81,7 +81,7 @@ def test_due_uses_the_servers_time_zone():
 def test_an_old_single_time_also_gets_the_evening_outlook():
     c = guildcfg.effective({"schema_version": 1, "brief": {**ON, "time": "04:30"}})
     assert [s.time for s in brief_cog.due_slots(at("04:35"), c)] == ["04:30"]
-    assert [s.time for s in brief_cog.due_slots(at("18:05"), c)] == ["18:00"]
+    assert [s.time for s in brief_cog.due_slots(at("18:35"), c)] == ["18:30"]
 
 
 # ---------------------------------------------------------------- gathering
