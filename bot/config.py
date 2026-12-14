@@ -96,6 +96,20 @@ def _id_set(name: str) -> frozenset[int]:
     return frozenset(out)
 
 
+def _usd_by_guild(name: str) -> dict[int, float]:
+    """`<server id>:<usd>` pairs, comma- or space-separated."""
+    out: dict[int, float] = {}
+    for part in os.environ.get(name, "").replace(",", " ").split():
+        guild, _, usd = part.partition(":")
+        try:
+            out[int(guild)] = float(usd)
+        except ValueError:
+            raise SystemExit(f"{name} must be a list of <server id>:<dollars>, got {part!r}") from None
+        if out[int(guild)] < 0:
+            raise SystemExit(f"{name}: {part!r} is negative")
+    return out
+
+
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -114,6 +128,10 @@ class Config:
         # servers listed here, whatever a server's own config says.
         self.anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip() or None
         self.chat_guild_ids = _id_set("CHAT_GUILD_IDS")
+        # A daily spend limit the host sets for a server, below whatever the
+        # server's own config allows. Only the bot's owner can lift it, and
+        # only for the day (/avwx chat-lift).
+        self.chat_host_daily_usd = _usd_by_guild("CHAT_HOST_DAILY_USD")
         self.club_dir = club_path()
         self.chat_effort = os.environ.get("CHAT_EFFORT", "").strip() or "medium"
         if self.chat_effort not in EFFORTS:

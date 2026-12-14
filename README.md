@@ -52,7 +52,8 @@ route profile comes from Open-Meteo's elevation API.
 | `/avwx config rollback` | Go back to the previous settings |
 | `/avwx enable` / `disable` | Switch one feature on or off |
 | `/avwx post-brief` | Post a brief now, in the day's thread, to check the channel. The scheduled briefs still go out |
-| `/avwx chat-status` | Whether the club chat runs here, what it has cost today and this month, and which aircraft it knows |
+| `/avwx chat-status` | Whether the club chat runs here, what it has cost today and this month, any host spend limit, and which aircraft it knows |
+| `/avwx chat-lift` | Bot owner only: lifts the host's spend limit on this server for the rest of the day |
 
 **Which airports a command uses:** the ones you type. If you type none, it uses
 the airports of the brief or alert thread you're in. Failing that, it uses the
@@ -220,6 +221,13 @@ and no way to post anywhere, so injected text has nothing to reach.
    so only you can add it to servers.
 3. In the configurator, switch **Chat with Claude** on and pick the channels.
    Daily caps per member and per server are there too.
+   As host, you can hold a server to a stricter daily limit than its own
+   settings allow, with `CHAT_HOST_DAILY_USD=<server id>:<dollars>` in
+   `.env`. Its admins can't raise it. Once it's spent, the bot says the
+   server has reached today's limit, until midnight in the server's time
+   zone or until you run `/avwx chat-lift` there. That lifts it for that day
+   only, and the server's own cap still applies. The check runs before each
+   answer, so the answer that crosses the limit still goes out in full.
 4. For a club, add its aircraft (below). `/avwx chat-status` shows what loaded.
 
 **A server without aircraft** (not a club, or a club that hasn't set any up)

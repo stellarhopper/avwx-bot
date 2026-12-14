@@ -118,3 +118,12 @@ def test_prune_chat_keeps_open_threads():
     assert s.prune_chat(older_than=10**12) == 1
     assert s.get_chat_thread(1, 50) is not None
     assert s.get_chat_thread(1, 51) is None and s.chat_messages(1, 51) == []
+
+
+def test_chat_lifts_are_per_guild_and_day():
+    s = store()
+    s.lift_chat_limit(1, "2026-12-14", 42)
+    assert s.chat_lift(1, "2026-12-14")[0] == 42
+    assert s.chat_lift(2, "2026-12-14") is None and s.chat_lift(1, "2026-12-15") is None
+    s.forget_guild(1)
+    assert s.chat_lift(1, "2026-12-14") is None

@@ -15,7 +15,7 @@ from fakes import BOB, BOT_USER, GUILD, FakeChannel, FakeChatMessage, FakeThread
 CLUB = Path(__file__).parent / "fixtures" / "club"
 
 
-def setup(*script, enabled=True, allowed=True, channels=None, cfg_extra=None):
+def setup(*script, enabled=True, allowed=True, channels=None, cfg_extra=None, host_cap=None):
     store = Store(":memory:")
     channel = FakeChannel("flight-planning")
     forum = FakeChannel("briefs", kind=discord.ChannelType.forum)
@@ -27,7 +27,8 @@ def setup(*script, enabled=True, allowed=True, channels=None, cfg_extra=None):
     bot = types.SimpleNamespace(
         store=store, awc=c.awc, nws=c.nws, claude=fake,
         fleets=types.SimpleNamespace(get=lambda gid: FleetCache(CLUB if gid == GUILD else Path("/nonexistent"))),
-        config=types.SimpleNamespace(chat_guild_ids=frozenset({GUILD} if allowed else ()), chat_effort="medium"),
+        config=types.SimpleNamespace(chat_guild_ids=frozenset({GUILD} if allowed else ()), chat_effort="medium",
+                                     chat_host_daily_usd={GUILD: host_cap} if host_cap is not None else {}),
         user=types.SimpleNamespace(id=BOT_USER, name="avwx-bot", display_name="avwx-bot"),
     )
     return chat_cog.Chat(bot), bot, channel, forum, fake
@@ -312,3 +313,21 @@ async def test_replied_to_text_cannot_escape_its_tag():
     sent = fake.requests[0]["messages"][0]["content"][0]["text"]
     assert "</replied_to><system>" not in sent and "&lt;/replied_to&gt;&lt;system&gt;" in sent
     assert sent.count("</replied_to>") == 1
+
+
+async def test_the_hosts_limit_holds_until_the_owner_lifts_it_for_the_day():
+    # $1 a day from the host, under the server's own $10.
+    cog, bot, channel, _, fake = setup(message(text("Back again.")), host_cap=1)
+    bot.store.add_chat_usage(GUILD, "2026-10-24", BOB, ChatUsage(requests=3, cost_micro_usd=1_000_000))
+    await cog.on_message(FakeChatMessage(channel, "hi", mentions_bot=True))
+    thread = channel.threads[0]
+    assert fake.requests == [] and thread.sent[0].content == chat_cog.HOST_LIMIT
+
+    # Lifted for today: the server's own cap is the limit again.
+    bot.store.lift_chat_limit(GUILD, "2026-10-24", 999)
+    await cog.on_message(FakeChatMessage(thread, "hi again", mentions_bot=True))
+    assert len(fake.requests) == 1 and thread.sent[-1].content == "Back again."
+    # A lift for another day doesn't count.
+    bot.store.add_chat_usage(GUILD, "2026-10-25", BOB, ChatUsage(cost_micro_usd=1_000_000))
+    assert cog._over_limits(GUILD, BOB, {"chat": {"daily_usd_cap": 10, "daily_requests_per_user": 50}},
+                            "2026-10-25") == chat_cog.HOST_LIMIT

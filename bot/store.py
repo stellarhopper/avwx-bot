@@ -135,6 +135,15 @@ CREATE TABLE IF NOT EXISTS chat_usage (
     PRIMARY KEY (guild_id, day, user_id)
 );
 
+-- Days on which the bot's owner lifted the host's spend limit for a server.
+CREATE TABLE IF NOT EXISTS chat_lifts (
+    guild_id   INTEGER NOT NULL,
+    day        TEXT    NOT NULL,
+    lifted_by  INTEGER NOT NULL,
+    lifted_at  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, day)
+);
+
 -- Threads the bot created (forum posts for briefs and alerts), and which
 -- airports they were about, so a bare /metar typed in one knows what to show.
 CREATE TABLE IF NOT EXISTS post_context (
@@ -354,6 +363,7 @@ class Store:
                 "chat_threads",
                 "chat_messages",
                 "chat_usage",
+                "chat_lifts",
             ):
                 self._conn.execute(f"DELETE FROM {table} WHERE guild_id = ?", (guild_id,))
 
@@ -598,6 +608,22 @@ class Store:
             sql += " AND user_id = ?"
             args.append(user_id)
         return ChatUsage(**dict(self._conn.execute(sql, args).fetchone()))
+
+    def lift_chat_limit(self, guild_id: int, day: str, user_id: int) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO chat_lifts (guild_id, day, lifted_by, lifted_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (guild_id, day) DO UPDATE SET lifted_by = excluded.lifted_by, "
+                "lifted_at = excluded.lifted_at",
+                (guild_id, day, user_id, int(time.time())),
+            )
+
+    def chat_lift(self, guild_id: int, day: str) -> tuple[int, int] | None:
+        """(who, when) if the host's limit was lifted for that day."""
+        row = self._conn.execute(
+            "SELECT lifted_by, lifted_at FROM chat_lifts WHERE guild_id = ? AND day = ?", (guild_id, day)
+        ).fetchone()
+        return (row["lifted_by"], row["lifted_at"]) if row else None
 
     def prune_chat(self, older_than: int) -> int:
         """Forget conversations closed before `older_than`. Usage stays."""

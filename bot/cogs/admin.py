@@ -17,6 +17,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+from datetime import datetime, timezone
 
 import discord
 from discord import app_commands
@@ -383,6 +384,35 @@ class Admin(commands.Cog):
             chat_status_text(self.bot, interaction.guild_id), ephemeral=True
         )
 
+    @avwx.command(name="chat-lift", description="Bot owner only: lift the host's chat spend limit here for today")
+    async def chat_lift(self, interaction: discord.Interaction) -> None:
+        # The host pays for the chat, so this is the owner's call, not the
+        # server's admins'.
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.response.send_message(
+                "Only the bot's owner can lift this server's chat spend limit.", ephemeral=True
+            )
+            return
+        guild_id = interaction.guild_id
+        cap = self.bot.config.chat_host_daily_usd.get(guild_id)
+        if cap is None:
+            await interaction.response.send_message(
+                "This server has no host spend limit (CHAT_HOST_DAILY_USD), so there's nothing to lift.",
+                ephemeral=True,
+            )
+            return
+        eff = guildcfg.effective(self.bot.store.get_config(guild_id))
+        today = clock.now().astimezone(fmt.zone(eff.get("timezone"))).date()
+        self.bot.store.lift_chat_limit(guild_id, today.isoformat(), interaction.user.id)
+        spent = self.bot.store.chat_usage(guild_id, today.isoformat()).cost_usd
+        log.info("guild %s: host chat limit lifted for %s by %s", guild_id, today, interaction.user.id)
+        await interaction.response.send_message(
+            f"Lifted the ${cap:.2f} limit for today ({today:%a %d %b}); ${spent:.2f} spent so far. "
+            f"This server's own cap of ${float(eff['chat']['daily_usd_cap']):.2f} still applies. "
+            "The limit is back tomorrow.",
+            ephemeral=True,
+        )
+
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         log.info("removed from guild %s; forgetting its data", guild.id)
@@ -440,6 +470,7 @@ def chat_status_text(bot, guild_id: int) -> str:
     month = bot.store.chat_usage(guild_id, today.replace(day=1).isoformat(), today.isoformat())
     fleet = bot.fleets.get(guild_id)
     club = fleet.get()
+    host_cap = bot.config.chat_host_daily_usd.get(guild_id)
     lines = [
         f"**Chat:** {_onoff(chat['enabled'])} here; {host}",
         f"**Today:** {day.requests} requests, ${day.cost_usd:.2f} of the ${float(chat['daily_usd_cap']):.2f} cap",
@@ -447,6 +478,12 @@ def chat_status_text(bot, guild_id: int) -> str:
         f"**Aircraft:** {', '.join(f'{a.tail} ({a.type})' for a in club.aircraft.values()) or 'none'}"
         f" from `{fleet.dir}`",
     ]
+    if host_cap is not None:
+        lift = bot.store.chat_lift(guild_id, today.isoformat())
+        state = (f"lifted for today by <@{lift[0]}> at "
+                 f"{datetime.fromtimestamp(lift[1], timezone.utc).astimezone(tz):%H:%M}"
+                 if lift else "only the bot's owner can lift it for a day, with `/avwx chat-lift`")
+        lines.insert(2, f"**Host limit:** ${host_cap:.2f} a day, set by the bot's host; {state}")
     if not club.aircraft:
         lines.append("Without aircraft, the chat plans flights from a TAS and fuel flow members give, and has "
                      "no weight and balance, takeoff and landing distances or manuals.")

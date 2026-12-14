@@ -175,3 +175,34 @@ def test_describe_changes_truncates():
     changes = [(f"k{n}", n, n + 1) for n in range(200)]
     text = admin.describe_changes(changes, limit=300)
     assert len(text) < 400 and "more" in text
+
+
+async def test_only_the_owner_lifts_the_hosts_chat_limit(setup):
+    from pathlib import Path
+
+    from bot.fleet import Fleets
+
+    s = setup
+    owner = 999
+    s.bot.config.chat_host_daily_usd = {s.guild.id: 1.0}
+    s.bot.fleets = Fleets(Path("/nonexistent"))
+
+    async def is_owner(user):
+        return user.id == owner
+
+    s.bot.is_owner = is_owner
+    # A server admin isn't enough.
+    i = FakeInteraction(s.guild)
+    await s.cog.chat_lift.callback(s.cog, i)
+    assert "Only the bot's owner" in i.record[-1][1]
+    assert "only the bot's owner can lift it" in admin.chat_status_text(s.bot, s.guild.id)
+
+    i = FakeInteraction(s.guild, user_id=owner)
+    await s.cog.chat_lift.callback(s.cog, i)
+    assert "Lifted the $1.00 limit for today" in i.record[-1][1]
+    assert "lifted for today by <@999>" in admin.chat_status_text(s.bot, s.guild.id)
+
+    # Nothing to lift where the host set no limit.
+    s.bot.config.chat_host_daily_usd = {}
+    await s.cog.chat_lift.callback(s.cog, i)
+    assert "nothing to lift" in i.record[-1][1]

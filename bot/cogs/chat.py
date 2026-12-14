@@ -97,6 +97,11 @@ def thread_name(text: str) -> str:
     return first
 
 
+# The host's limit (CHAT_HOST_DAILY_USD). Only the bot's owner can lift it,
+# so it doesn't send members to their admins.
+HOST_LIMIT = "This server has reached today's chat spend limit, so I'll be back tomorrow."
+
+
 class Chat(commands.Cog):
     def __init__(self, bot) -> None:
         self.bot = bot
@@ -264,6 +269,9 @@ class Chat(commands.Cog):
     def _over_limits(self, guild_id: int, user_id: int, cfg: dict, day: str) -> str | None:
         chat = cfg["chat"]
         spent = self.bot.store.chat_usage(guild_id, day)
+        host_cap = self.bot.config.chat_host_daily_usd.get(guild_id)
+        if host_cap is not None and spent.cost_usd >= host_cap and not self.bot.store.chat_lift(guild_id, day):
+            return HOST_LIMIT
         if spent.cost_usd >= float(chat["daily_usd_cap"]):
             return "This server has used today's chat budget, so I'll be back tomorrow. (An admin can raise the cap.)"
         mine = self.bot.store.chat_usage(guild_id, day, user_id=user_id)
