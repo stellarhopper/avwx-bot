@@ -215,6 +215,10 @@ def _draw(c: Canvas, data: BriefData, radius: int) -> float:
         from .mountain import model_note
 
         y = model_note(c, y, data.winds.model) + 12
+    if data.icing is not None:
+        from . import icing as icing_render
+
+        y = icing_render.section(c, y, data.icing, data.tz) + 18
     if data.mountain is not None:
         from . import mountain as mountain_render
 
@@ -229,7 +233,7 @@ def _draw(c: Canvas, data: BriefData, radius: int) -> float:
         y += 16
     c.line([(PAD, y + 4), (WIDTH - PAD, y + 4)], fill=BORDER)
     sources = "aviationweather.gov · weather.gov"
-    if (data.winds and data.winds.model) or getattr(data.mountain, "winds_model", None):
+    if (data.winds and data.winds.model) or getattr(data.mountain, "winds_model", None) or data.icing is not None:
         sources += " · open-meteo.com"
     c.text(PAD, y + 12, f"{sources} — for awareness, not an official briefing", size=10, fill=FAINT)
     return y + 34
@@ -243,6 +247,9 @@ def problems(data: BriefData) -> list[str]:
     board = data.mountain
     if board is not None:
         out += [f"Mountain data — {p}" for p in getattr(board, "problems", [])]
+    report = getattr(data, "icing", None)
+    if report is not None:
+        out += [f"Icing — {p}" for p in report.problems]
     return out
 
 
@@ -273,5 +280,7 @@ def alt_text(data: BriefData) -> str:
         parts.append("Hazards: " + (", ".join(hz.label(h) for h in data.hazards) or "none"))
     if data.alerts is not None:
         parts.append("NWS alerts: " + (", ".join(a.event for a in data.alerts) or "none"))
+    if data.icing is not None:
+        parts.append("Icing: " + " ".join(data.icing.attention(data.tz)[:3]))
     return ". ".join(parts)
 

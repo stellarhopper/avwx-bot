@@ -99,6 +99,12 @@ async def test_gather_builds_every_section_from_fixtures():
     assert data.afd.office == "BOU" and data.afd.aviation.startswith("Current radar")
     assert data.pireps and data.hazards is not None and data.alerts is not None
     assert data.problems == []
+    # Icing at the first airport, for the brief's window. The 24 Oct capture
+    # has no icing G-AIRMET near Colorado; the GFS freezing level falls with
+    # the cold front.
+    assert data.icing.station == "KBJC" and data.icing.problems == []
+    assert data.icing.areas == [] and data.icing.freezing_hours()
+    assert any("Freezing level" in line for line in data.icing.attention(data.tz))
 
 
 async def test_gather_survives_a_failing_source():

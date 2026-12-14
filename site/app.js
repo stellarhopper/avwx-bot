@@ -11,7 +11,7 @@ const NEXT_DAY_FROM = "18:00";
 // The evening outlook an older config's single time is joined by (OUTLOOK_TIME).
 const OUTLOOK_TIME = "18:30";
 const MAX_BRIEF_TIMES = 24;
-const COMMANDS = ["metar", "taf", "brief", "winds", "pirep", "discussion", "mountain", "alerts"];
+const COMMANDS = ["metar", "taf", "brief", "winds", "pirep", "discussion", "mountain", "alerts", "icing"];
 const BRIEF_PARTS = {
   tafs: "TAFs",
   winds_aloft: "Winds aloft",
@@ -20,6 +20,7 @@ const BRIEF_PARTS = {
   nws_alerts: "NWS alerts",
   afd_aviation: "Forecast discussion (aviation section)",
   mountain: "Mountain flying (also switch it on below)",
+  icing: "Icing and freezing level",
 };
 const NWS_EVENTS = [
   "Tornado Warning",

@@ -19,10 +19,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from .. import flightwx, hazards, mountain, regions
+from .. import flightwx, hazards, icing, mountain, regions
 from .. import route as route_mod
 from ..fleet import Aircraft, Club, FleetCache
 from ..render import cards, theme
+from ..render import icing as icing_render
 from ..render import mountain as mountain_render
 from ..render import winds as winds_render
 from ..sources.awc import Awc
@@ -235,11 +236,21 @@ DEFINITIONS = [
         [],
     ),
     _tool(
+        "icing",
+        "Icing near an airport for the next 12 hours: the official G-AIRMET icing forecast (moderate icing "
+        "areas with base and top, every 3 hours), the freezing level there hour by hour (GFS model data, "
+        "say so), icing SIGMETs, icing PIREPs within 100 nm in the last 3 hours, and freezing precipitation "
+        "in the METAR. null means the server's first home airport. Say what is forecast and reported; "
+        "never judge whether a flight is safe in icing.",
+        {"airport": {"type": "string", "description": "An identifier or name."}},
+        [],
+    ),
+    _tool(
         "attach_card",
         "Attach one of the bot's weather images to your reply: a METAR or TAF card for up to four airports, "
-        "the winds aloft near an airport, or the mountain pass board. Use it when a picture helps; don't "
-        "repeat the card's contents in text.",
-        {"kind": {"type": "string", "enum": ["metar", "taf", "winds", "mountain"]},
+        "the winds aloft or the icing chart near an airport, or the mountain pass board. Use it when a "
+        "picture helps; don't repeat the card's contents in text.",
+        {"kind": {"type": "string", "enum": ["metar", "taf", "winds", "icing", "mountain"]},
          "airports": {"type": "array", "items": {"type": "string"}}},
         ["kind", "airports"],
     ),
@@ -644,10 +655,37 @@ async def forecast_discussion(ctx: ToolContext, args: dict) -> dict:
     return out
 
 
+async def icing_report(ctx: ToolContext, args: dict) -> icing.IcingReport:
+    item = _text(args, "airport", required=False)
+    if item:
+        resolved = await _resolve(ctx, [item])
+        unclear = _unclear(resolved)
+        if unclear:
+            raise ToolError(f"Which airport did you mean by {item!r}? Ask the member.")
+        point = resolved[0].point
+        if point.kind != "airport":
+            raise ToolError(f"{item} isn't an airport. Icing is looked up at an airport.")
+        ident = point.ident
+    else:
+        home = ctx.config.get("home_airports") or []
+        if not home:
+            raise ToolError("No airport given and the server has no home airport. Ask which airport.")
+        ident = home[0]
+    stations = await ctx.awc.stations([ident])
+    if ident not in stations:
+        raise ToolError(f"I don't know where {ident} is.")
+    radius = ctx.config.get("alerts", {}).get("area", {}).get("radius_nm", icing.RADIUS_NM)
+    return await icing.build(ctx.awc, stations[ident], now=ctx.now(), radius_nm=radius)
+
+
+async def icing_tool(ctx: ToolContext, args: dict) -> dict:
+    return summary.icing(await icing_report(ctx, args), ctx.tz)
+
+
 async def attach_card(ctx: ToolContext, args: dict) -> dict:
     kind = args.get("kind")
-    if kind not in ("metar", "taf", "winds", "mountain"):
-        raise ToolError("`kind` must be metar, taf, winds or mountain.")
+    if kind not in ("metar", "taf", "winds", "icing", "mountain"):
+        raise ToolError("`kind` must be metar, taf, winds, icing or mountain.")
     if len(ctx.attachments) >= MAX_CARDS_PER_TURN:
         raise ToolError(f"At most {MAX_CARDS_PER_TURN} cards per reply.")
     items = _items(args, "airports", most=4, required=kind != "mountain")
@@ -691,6 +729,10 @@ async def attach_card(ctx: ToolContext, args: dict) -> dict:
             lambda: winds_render.winds_card(site, forecast.valid, use, levels, units=units, model=forecast.model)
         )
         alt = winds_render.winds_alt(site, levels, forecast.model)
+    elif kind == "icing":
+        report = await icing_report(ctx, {"airport": ids[0] if ids else None})
+        image = await asyncio.to_thread(icing_render.card, report, tz)
+        alt = icing_render.alt_text(report, tz)
     else:
         region = regions.get(ctx.config.get("mountain", {}).get("region")) or next(iter(regions.all_regions().values()), None)
         if region is None:
@@ -702,6 +744,8 @@ async def attach_card(ctx: ToolContext, args: dict) -> dict:
     out = {"attached": f"{kind} card", "note": "It will appear under your reply. Don't repeat its contents."}
     if kind == "winds" and forecast.model:
         out["attention"] = [windsaloft.disclaimer(forecast.model)]
+    if kind == "icing":
+        out["attention"] = report.attention(tz)
     return out
 
 
@@ -716,6 +760,7 @@ HANDLERS = {
     "read_manual_pages": read_manual_pages,
     "forecast_discussion": forecast_discussion,
     "mountain_passes": mountain_passes,
+    "icing": icing_tool,
     "attach_card": attach_card,
 }
 

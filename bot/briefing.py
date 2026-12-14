@@ -12,7 +12,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from . import clock, hazards
+from . import clock, hazards, icing
 from .sources import windsaloft
 from .sources.awc import Awc, Hazard, Metar, Pirep, Station, Taf
 from .sources.http import SourceError
@@ -68,6 +68,7 @@ class BriefData:
     winds: WindsAloft | None = None
     afd: Afd | None = None
     mountain: object | None = None  # bot.mountain.MountainBoard, when included
+    icing: object | None = None  # bot.icing.IcingReport for the first airport, when included
     problems: list[str] = field(default_factory=list)
     # Set for an outlook: when the period it's for begins (the next morning).
     # Forecasts in it start here rather than at `generated`.
@@ -204,6 +205,11 @@ async def gather(
         tasks["afd"] = afd_for(nws, first)
     if mountain is not None:
         tasks["mountain"] = mountain
+    if include.get("icing", True) and airports and airports[0] in stations:
+        tasks["icing"] = icing.build(
+            awc, stations[airports[0]], now=now, radius_nm=radius, start=target,
+            metar=(metars or {}).get(airports[0]), fetch_metar=False,
+        )
     names = {
         "hazards": "AIRMETs/SIGMETs",
         "pireps": "PIREPs",
@@ -211,6 +217,7 @@ async def gather(
         "alerts": "NWS alerts",
         "afd": "Forecast discussion",
         "mountain": "Mountain data",
+        "icing": "Icing",
     }
     results = await asyncio.gather(*(_guard(problems, names[k], c) for k, c in tasks.items()))
     for key, value in zip(tasks, results):
@@ -226,6 +233,8 @@ async def gather(
             data.afd = value
         elif key == "mountain":
             data.mountain = value
+        elif key == "icing":
+            data.icing = value
     return data
 
 

@@ -247,3 +247,33 @@ def outlook_only(outlooks: list[AirportOutlook], problems: list[str], tz, *, air
     if problems:
         out["missing_data"] = problems
     return out
+
+
+def icing(report, tz) -> dict:
+    """The icing tool's result: `attention` from the report, then the detail
+    behind it. Freezing levels every 3 hours keep it short; the card has the
+    hourly line."""
+    from ..icing import feet, layer, pirep_summary
+
+    hours = report.freezing_hours()[::3]
+    return {
+        "airport": report.station,
+        "as_of": when(report.generated, tz),
+        "attention": report.attention(tz),
+        "icing_forecast_g_airmet": [
+            {
+                "valid": when(a.area.valid, tz),
+                "severity": a.area.severity,
+                "layer": layer(a.area),
+                "where": "over the airport" if a.over else f"{a.distance_nm:.0f} nm away",
+            }
+            for a in report.areas
+        ],
+        "freezing_level_gfs_model": [
+            {"time": when(t, tz), "level": "surface" if report.at_surface(ft) else feet(ft)} for t, ft in hours
+        ],
+        "icing_sigmets": [s.raw for s in report.sigmets],
+        "icing_pireps": [{"summary": pirep_summary(p, tz), "raw": p.raw} for p in report.pireps[:8]],
+        "metar": report.metar.raw if report.metar else None,
+        "missing": report.problems,
+    }

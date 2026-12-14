@@ -1,4 +1,4 @@
-"""/brief, /winds, /pirep, and the scheduled daily briefs.
+"""/brief, /winds, /icing, /pirep, and the scheduled daily briefs.
 
 A server lists the local times it wants a brief at. Each day's briefs share a
 thread, which the day's first brief opens. A brief from 18:00 on is for the
@@ -17,8 +17,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .. import briefing, clock, context, guildcfg, hazards, mountain, posting, regions, route
+from .. import briefing, clock, context, guildcfg, hazards, icing, mountain, posting, regions, route
 from ..render import brief as brief_render
+from ..render import icing as icing_render
 from ..render import winds as winds_render
 from ..sources import nws
 from ..sources.http import SourceError
@@ -301,6 +302,31 @@ class Briefs(commands.Cog):
         await interaction.followup.send(
             f"Winds aloft for **{site}**, valid {forecast.valid}{source}.",
             file=png_file(image, "winds.png", winds_render.winds_alt(site, levels, forecast.model)),
+        )
+
+    @app_commands.command(name="icing", description="Icing forecast, freezing level and icing reports near an airport")
+    @app_commands.describe(airport="Leave empty for this server's or thread's airport")
+    async def icing(self, interaction: discord.Interaction, airport: str | None = None) -> None:
+        ctx = context.guild_context(self.bot.store, interaction.guild_id)
+        try:
+            ids = context.resolve_stations(self.bot.store, interaction, airport, limit=1, fallback=ctx.home_airports)
+        except context.StationInputError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        stations = await self.bot.awc.stations(ids)
+        if ids[0] not in stations:
+            await interaction.followup.send(f"I don't know where {ids[0]} is.", ephemeral=True)
+            return
+        radius = ctx.config["alerts"]["area"].get("radius_nm", icing.RADIUS_NM)
+        report = await icing.build(self.bot.awc, stations[ids[0]], now=clock.now(), radius_nm=radius)
+        image = await asyncio.to_thread(icing_render.card, report, ctx.tz)
+        # The card has the detail; the text carries the headline for
+        # notifications and screen readers.
+        first = report.attention(ctx.tz)[0]
+        await interaction.followup.send(
+            f"**Icing — {report.station}**\n{first}"[:2000],
+            file=png_file(image, "icing.png", icing_render.alt_text(report, ctx.tz)),
         )
 
     @app_commands.command(name="pirep", description="Recent pilot reports near an airport")

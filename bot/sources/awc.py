@@ -12,6 +12,7 @@ coordinates as strings in some products but numbers in others.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -301,6 +302,11 @@ class Pirep:
     icing: str
     weather: str
     urgent: bool
+    # The icing layer, when the pilot gave one: hundreds of feet, like
+    # flight_level. RIME, CLEAR or MIXED.
+    icing_type: str = ""
+    icing_base: int | None = None
+    icing_top: int | None = None
 
     @classmethod
     def from_api(cls, d: dict) -> "Pirep":
@@ -316,7 +322,15 @@ class Pirep:
             icing=d.get("icgInt1") or "",
             weather=d.get("wxString") or "",
             urgent=" UUA " in f" {raw} " or d.get("pirepType") == "Urgent PIREP",
+            icing_type=d.get("icgType1") or "",
+            icing_base=d.get("icgBas1") if isinstance(d.get("icgBas1"), int) else None,
+            icing_top=d.get("icgTop1") if isinstance(d.get("icgTop1"), int) else None,
         )
+
+    @property
+    def reports_icing(self) -> bool:
+        """Icing of any strength: NEG, and none given, don't count."""
+        return bool(self.icing) and not self.icing.upper().startswith("NEG")
 
     @property
     def mentions_wave(self) -> bool:
@@ -345,6 +359,54 @@ class Hazard:
     def key(self) -> str:
         start = int(self.valid_from.timestamp()) if self.valid_from else 0
         return f"{self.source}:{self.ident}:{start}"
+
+
+@dataclass(frozen=True, slots=True)
+class IcingArea:
+    """One G-AIRMET Zulu icing polygon at one forecast hour. G-AIRMETs are
+    snapshots every 3 hours; an area is valid at its snapshot time."""
+
+    valid: datetime
+    forecast_hour: int
+    severity: str  # MOD: G-AIRMETs don't forecast anything worse
+    base: str  # SFC, FZL (the freezing level), or hundreds of feet
+    top: str  # hundreds of feet
+    fzl_base: str | None  # with base FZL: the freezing level's range in the area
+    fzl_top: str | None
+    polygon: list[tuple[float, float]]
+
+    def base_ft(self) -> int | None:
+        """The lowest the icing goes: the surface, a level, or with FZL the
+        lowest freezing level in the area."""
+        return _hundreds(self.fzl_base if self.base == "FZL" else self.base)
+
+    def top_ft(self) -> int | None:
+        return _hundreds(self.top)
+
+
+def _hundreds(level: str | None) -> int | None:
+    if level == "SFC":
+        return 0
+    if level and level.isdigit():
+        return int(level) * 100
+    return None
+
+
+def _icing_area(d: dict) -> IcingArea | None:
+    valid = _parse_iso(d.get("validTime"))
+    polygon = _polygon(d.get("coords"))
+    if valid is None or len(polygon) < 3 or not d.get("top"):
+        return None
+    return IcingArea(
+        valid=valid,
+        forecast_hour=d.get("forecastHour") if isinstance(d.get("forecastHour"), int) else -1,
+        severity=d.get("severity") or "MOD",
+        base=d.get("base") or "",
+        top=d.get("top"),
+        fzl_base=d.get("fzlbase"),
+        fzl_top=d.get("fzltop"),
+        polygon=polygon,
+    )
 
 
 def _polygon(coords) -> list[tuple[float, float]]:
@@ -548,6 +610,24 @@ class Awc:
             for d in data or []
             if d.get("geometryType") == "AREA" and d.get("hazard") not in ("M_FZLVL", "FZLVL")
         ]
+
+    async def icing_forecast(self) -> list[IcingArea]:
+        """Every G-AIRMET Zulu icing area, at each forecast hour (0 to 12, every
+        3). The API gives one forecast hour a request; a missing hour is left
+        out, and only when every one fails is that an error."""
+        hours = (0, 3, 6, 9, 12)
+        fetched = await asyncio.gather(
+            *(self._get("gairmet", {"type": "zulu", "hazard": "ice", "fore": h}, TTL_GAIRMET) for h in hours),
+            return_exceptions=True,
+        )
+        for f in fetched:
+            if isinstance(f, BaseException) and not isinstance(f, SourceError):
+                raise f
+        ok = [f for f in fetched if not isinstance(f, BaseException)]
+        if not ok:
+            raise fetched[0]
+        areas = (_icing_area(d) for data in ok for d in data or [] if d.get("hazard") == "ICE")
+        return sorted((a for a in areas if a), key=lambda a: a.valid)
 
     async def cwas(self) -> list[Hazard]:
         data = await self._get("cwa", {}, TTL_CWA)

@@ -16,12 +16,13 @@ from pathlib import Path
 from ..config import ROOT
 import asyncio
 
-from .. import alerting, briefing, guildcfg, hazards, mountain, regions
-from ..sources import awc, nws, windsaloft
+from .. import alerting, briefing, guildcfg, hazards, icing, mountain, regions
+from ..sources import awc, nws, openmeteo, windsaloft
 from ..sources.http import Http
 from ..sources.awc import Metar, Taf
 from ..wx import fmt, runways
 from . import alert, brief, cards, theme, winds
+from . import icing as icing_render
 from . import mountain as mountain_render
 
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -54,10 +55,22 @@ def render_all(out: Path) -> list[Path]:
     save("mountain.png", mountain_render.render(board, tz=TZ, units=fmt.Units()))
     data = sample_brief()
     data.mountain = board
+    data.icing = sample_icing(
+        "KBJC", NOW, gairmets=[load("gairmet.json")], pireps="pirep.json", freezing="openmeteo_fzlvl.json",
+        metars=load("metar.json"), stations=[{"icaoId": "KBJC", "site": "Broomfield/Jeffco", "lat": 39.909,
+                                              "lon": -105.117, "elev": 1729}],
+    )
     save("brief.png", brief.render(data))
     # An evening outlook: forecasts from 06:00 local the next morning.
     data.title, data.target = "Outlook for Sat 24 Oct", datetime(2026, 10, 24, 6, 0, tzinfo=TZ)
     save("brief_outlook.png", brief.render(data))
+    # A night of icing at St. Louis, from the icing fixtures.
+    stl = sample_icing(
+        "KSTL", ICING_NOW, gairmets=[load(f"icing/gairmet_zulu_f{h}.json") for h in (0, 3, 6, 9, 12)],
+        pireps="icing/pirep_kstl.json", freezing="icing/openmeteo_fzlvl_kstl.json",
+        metars=load("icing/metar.json"), stations=load("icing/stationinfo.json"),
+    )
+    save("icing.png", icing_render.card(stl, fmt.zone("America/Chicago")))
     w = sample_brief().winds
     save("winds.png", winds.winds_card(w.site, w.valid, w.use, w.levels, units=fmt.Units()))
     floods = [nws.Alert.from_feature(f) for f in load("nws_alerts_co.json")["features"]]
@@ -97,6 +110,26 @@ def sample_board() -> mountain.MountainBoard:
     region = regions.get("co_front_range")
     cfg = guildcfg.effective({"schema_version": 1})
     return asyncio.run(mountain.build(awc.Awc(http), nws.Nws(http), region, cfg, now=NOW))
+
+
+ICING_NOW = datetime(2026, 12, 14, 4, 53, 55, tzinfo=timezone.utc)
+
+
+def sample_icing(ident, now, *, gairmets, pireps, freezing, metars, stations) -> icing.IcingReport:
+    """An icing report from fixtures, the way icing.build would make it."""
+    info = next(d for d in stations if d["icaoId"] == ident)
+    station = awc.Station(ident, info["site"], info["lat"], info["lon"], info["elev"] * 3.28084, "", "US")
+    areas = [a for data in gairmets for d in data if d["hazard"] == "ICE" and (a := awc._icing_area(d))]
+    report = icing.IcingReport(
+        station=ident, name=station.name, position=station.position, elevation_ft=round(station.elevation_ft),
+        generated=now, start=now, hours=icing.WINDOW_HOURS, radius_nm=icing.RADIUS_NM,
+    )
+    report.areas = icing.areas_near(areas, station.position, icing.RADIUS_NM, now, report.end)
+    report.freezing = openmeteo.parse_freezing_levels(load(freezing))
+    report.pireps = sorted((p for p in (awc.Pirep.from_api(d) for d in load(pireps)) if p.reports_icing),
+                           key=lambda p: p.observed or now, reverse=True)
+    report.metar = next((Metar.from_api(d) for d in metars if d["icaoId"] == ident), None)
+    return report
 
 
 def sample_brief() -> briefing.BriefData:

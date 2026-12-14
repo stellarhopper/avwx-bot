@@ -58,13 +58,23 @@ class FixtureHttp(Http):
         if product == "airsigmet":
             return 200, fixture_text("airsigmet.json")
         if product == "gairmet":
-            return 200, fixture_text("gairmet.json")
+            if "fore" not in params:
+                return 200, fixture_text("gairmet.json")
+            # The 24 Oct capture has forecast hour 3 alone (see
+            # fixtures/icing/README.md): other hours come back empty.
+            hazard = str(params.get("hazard", "")).upper()
+            return 200, json.dumps([
+                d for d in fixture_json("gairmet.json")
+                if d["forecastHour"] == int(params["fore"]) and (not hazard or d["hazard"] == hazard)
+            ])
         if product == "cwa":
             return 204, ""
         if product == "windtemp":
             name = "windtemp_high.txt" if params.get("level") == "high" else "windtemp_all.txt"
             return 200, fixture_text(name)
         if product == "openmeteo":
+            if params.get("hourly") == "freezing_level_height":
+                return 200, fixture_text("openmeteo_fzlvl.json")
             return 200, json.dumps(model_winds(params))
         if product == "alerts":
             return 200, fixture_text("nws_alerts_co.json")

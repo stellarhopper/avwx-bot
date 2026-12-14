@@ -15,15 +15,23 @@ Open-Meteo is free for non-commercial use up to 10,000 calls a day; a request
 for many sites and variables counts as several. One request covers every site
 for two days, and is cached for three hours (the GFS runs every six), which
 stays well under it.
+
+It also gives the freezing level at a point, hour by hour, for the icing
+card. No official product does that finely: the FB has no temperature below
+9,000 ft near Denver, and G-AIRMET freezing levels are contours 4,000 ft
+apart.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 from ..hazards import fb_sites
 from .http import Http, SourceError
 from .windsaloft import Forecast, Wind, interpolate
+
+FT_PER_M = 3.28084
 
 URL = "https://api.open-meteo.com/v1/gfs"
 TTL_MODEL_WINDS = 3 * 3600
@@ -38,6 +46,23 @@ LIGHT_KT = 5
 # is valid and for use. They tile the next 24 hours, like the 06, 12 and 24 h
 # FBs do.
 WINDOWS = {"06": (3, 0, 6), "12": (9, 6, 12), "24": (18, 12, 24)}  # valid, use from, use to
+
+
+@dataclass(frozen=True, slots=True)
+class FreezingLevels:
+    """The GFS 0°C level above sea level, hourly. A level at or below the
+    model's ground means it's freezing at the surface."""
+
+    hours: list[tuple[datetime, int]]
+    ground_ft: int  # the model's terrain height there, not the airport's
+    model: str = MODEL
+
+    def at(self, when: datetime) -> int | None:
+        """The level at the hour nearest `when`, if within the hour."""
+        best = min(self.hours, key=lambda h: abs(h[0] - when), default=None)
+        if best is None or abs(best[0] - when) > timedelta(minutes=60):
+            return None
+        return best[1]
 
 
 def pressure_altitude_ft(hpa: float) -> float:
@@ -93,13 +118,48 @@ class OpenMeteo:
         return forecast
 
 
+    async def freezing_levels(self, lat: float, lon: float) -> FreezingLevels:
+        # Two decimals (about half a mile) so repeat lookups for one airport
+        # share a cache entry; the model's grid is far coarser.
+        data = await self.http.get_json(
+            URL,
+            {
+                "latitude": f"{lat:.2f}",
+                "longitude": f"{lon:.2f}",
+                "hourly": "freezing_level_height",
+                "timezone": "GMT",
+                "forecast_days": 2,
+            },
+            ttl=TTL_MODEL_WINDS,
+        )
+        return parse_freezing_levels(data)
+
+
+def parse_freezing_levels(data) -> FreezingLevels:
+    if not isinstance(data, dict):
+        raise SourceError("The GFS freezing level came back in an unexpected shape.")
+    hourly = data.get("hourly") or {}
+    hours = []
+    for stamp, metres in zip(hourly.get("time") or [], hourly.get("freezing_level_height") or []):
+        if metres is None:
+            continue
+        try:
+            when = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        hours.append((when, round(metres * FT_PER_M)))
+    if not hours:
+        raise SourceError("The GFS model gave no freezing level there.")
+    return FreezingLevels(hours, round((data.get("elevation") or 0) * FT_PER_M))
+
+
 def _site(entry: dict, stamp: str) -> dict[int, Wind]:
     hourly = entry.get("hourly") or {}
     try:
         i = hourly["time"].index(stamp)
     except (KeyError, ValueError):
         return {}
-    ground_ft = (entry.get("elevation") or 0) * 3.28084
+    ground_ft = (entry.get("elevation") or 0) * FT_PER_M
     by_pressure: dict[int, Wind] = {}
     for p in PRESSURE_LEVELS_HPA:
         alt = round(pressure_altitude_ft(p))

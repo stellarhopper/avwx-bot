@@ -13,7 +13,9 @@ Hazards, alerts and the mountain features cover the US.
 When no FB winds-aloft forecast is being published, winds aloft come from the
 GFS model through [Open-Meteo] (free for non-commercial use, CC BY 4.0) at the
 same sites and levels, and every card, brief and chat answer that uses them
-says so.
+says so. The freezing level on the icing chart comes from the same GFS
+source, because no official product gives it hour by hour at an airport. It's
+labelled as model data wherever it appears.
 
 > Not an official weather briefing. Use it for situational awareness, and get a
 > proper briefing before you fly.
@@ -30,6 +32,7 @@ says so.
 | `/taf [airports]` | Forecasts with a flight-category timeline. Airports without a TAF are skipped |
 | `/brief [airports]` | Dashboard: conditions, TAF strips, AIRMETs and SIGMETs, NWS warnings, winds aloft, PIREPs, forecast discussion |
 | `/winds [where]` | Winds and temperatures aloft for an airport's nearest forecast site, or a site such as `DEN` |
+| `/icing [airport]` | Icing for the next 12 h: the G-AIRMET icing forecast, the freezing level (GFS model), icing SIGMETs and PIREPs, on one altitude-against-time chart |
 | `/pirep [airport] [radius] [hours]` | Recent pilot reports, with moderate-or-worse turbulence, icing and mountain wave listed first |
 | `/discussion [where] [section]` | The latest NWS forecast discussion from the office covering a place: the aviation section, or all of it |
 | `/alerts` | Severe weather affecting the server's area right now |
@@ -114,7 +117,8 @@ and none posts twice. Older configs with a single `time` get that time plus
 18:30. Each section is fetched separately, so a
 source that's down costs only its own section, and the image says which
 section is missing. The image includes the aviation part of the NWS forecast
-discussion. `/brief` posts the same way on demand. Neither posts raw reports or
+discussion, and an icing chart for the first airport (the same as `/icing`).
+`/brief` posts the same way on demand. Neither posts raw reports or
 the discussion as text; `/metar`, `/taf` and `/discussion` give those.
 
 **Severe-weather alerts.** The bot checks every 3 minutes and posts when any of
@@ -279,12 +283,13 @@ restart, and a failure rolls back. See [`deploy/README.md`](deploy/README.md).
 
 | Path | What's there |
 | --- | --- |
-| `bot/sources/` | API clients: `awc.py` (aviationweather.gov), `nws.py` (api.weather.gov), `openmeteo.py` (model winds when there's no FB), the winds-aloft parser, and a shared HTTP cache |
+| `bot/sources/` | API clients: `awc.py` (aviationweather.gov), `nws.py` (api.weather.gov), `openmeteo.py` (model winds when there's no FB, and the freezing level), the winds-aloft parser, and a shared HTTP cache |
 | `bot/wx/` | Flight category, density altitude, geometry and formatting. No network |
 | `bot/render/` | Pillow cards. Each returns PNG bytes |
 | `bot/cogs/` | The slash commands and background loops |
 | `bot/guildcfg.py` | Config validation, defaults, diffs and the link format |
 | `bot/route.py`, `bot/flightwx.py` | Route resolution, and the weather for a planned flight |
+| `bot/icing.py` | The icing picture at an airport: G-AIRMET icing, the freezing level, SIGMETs and PIREPs, and what to notice |
 | `bot/fleet.py` | Loading the club's aircraft profiles |
 | `bot/chat/` | The club chat: system prompt, tools, and the conversation loop |
 | `schema/` | The config schema, shared by the bot and the site |

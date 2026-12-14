@@ -63,7 +63,8 @@
         "pirep": {"type": "boolean", "default": true},
         "discussion": {"type": "boolean", "default": true},
         "mountain": {"type": "boolean", "default": true},
-        "alerts": {"type": "boolean", "default": true}
+        "alerts": {"type": "boolean", "default": true},
+        "icing": {"type": "boolean", "default": true}
       }
     },
     "brief": {
@@ -112,7 +113,8 @@
             "pireps": {"type": "boolean", "default": true},
             "nws_alerts": {"type": "boolean", "default": true},
             "afd_aviation": {"type": "boolean", "default": true},
-            "mountain": {"type": "boolean", "default": false}
+            "mountain": {"type": "boolean", "default": false},
+            "icing": {"type": "boolean", "default": true}
           }
         }
       }
